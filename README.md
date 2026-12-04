@@ -109,8 +109,9 @@ Programs select CUDA when available; `--device cpu` selects CPU execution.
 
 The SHD notebooks examine heterogeneous timescales, recurrent interactions and a custom neuron's learned mixtures. The
 language notebook compares firing functions and neuron layers, then replaces the temporal mixer with causal attention
-while keeping the FFN and residual structure fixed. Its comparison makes the online update rule and attention context
-explicit.
+while keeping the FFN and residual structure fixed. It also compares per-step detachment with retaining a complete
+sequence's computation graph under a matched optimizer schedule. The training programs maintain averaged model
+weights alongside the active weights and use validation loss to select the saved model.
 
 All examples use `examples/data/`. Weights and unfinished-stream states are saved separately inside each example's
 `checkpoints/` folder. [examples/README.md](examples/README.md) describes the entry points and saved files.
@@ -125,6 +126,12 @@ Built-in recurrent layers use the final dimension for features. `tt.Model` coord
 parameter compilation can cache transformed values during evaluation and decompilation restores their intended
 learnability. The [API reference](https://yegor-men.github.io/tracetorch/reference/index.html) gives the exact
 signatures and equations.
+
+## Citation
+
+Citation metadata is provided in [CITATION.cff](CITATION.cff). GitHub's **Cite this
+repository** menu provides a formatted citation and BibTeX. Include the version
+you used, or the commit hash when working with a development checkout.
 
 ## Author and license
 

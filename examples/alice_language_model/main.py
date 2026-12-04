@@ -106,7 +106,15 @@ def make_optimizer(model, learning_rate):
                               {"params": vector, "weight_decay": 0}], lr=learning_rate)
 
 
-def run_epoch(model, streams, optimizer=None, description="Training"):
+def make_ema_model(model, decay):
+    """Average parameters after updates while keeping sequence states independent."""
+    def average(averaged, current, updates):
+        return averaged.lerp(current, 1 - decay)
+
+    return torch.optim.swa_utils.AveragedModel(model, avg_fn=average)
+
+
+def run_epoch(model, streams, optimizer=None, description="Training", ema_model=None):
     training = optimizer is not None
     model.train(training)
     model.reset_states()
@@ -125,6 +133,8 @@ def run_epoch(model, streams, optimizer=None, description="Training"):
                 loss.backward()
                 nn.utils.clip_grad_norm_(model.parameters(), 1.0)
                 optimizer.step()
+                if ema_model is not None:
+                    ema_model.update_parameters(model)
                 model.detach_states()
             log_probabilities = logits.detach().log_softmax(-1)
             entropy = -(log_probabilities.exp() * log_probabilities).sum() / math.log(2)
@@ -195,6 +205,7 @@ def parse_args():
     parser.add_argument("--learning-rate", type=float, default=1e-3)
     parser.add_argument("--prompt", default="Alice ")
     parser.add_argument("--generate-bytes", type=int, default=180)
+    parser.add_argument("--ema-decay", type=float, default=0.995)
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--threads", type=int, default=2)
     parser.add_argument("--checkpoint", type=Path, default=EXAMPLE_ROOT / "checkpoints" / "model.pt")
@@ -203,6 +214,8 @@ def parse_args():
         parser.error("counts must be positive")
     if min(args.max_bytes, args.generate_bytes) < 0 or not 0 <= args.dropout < 1 or args.learning_rate <= 0:
         parser.error("byte limits must be nonnegative, dropout in [0,1), and learning rate positive")
+    if not 0 <= args.ema_decay < 1:
+        parser.error("EMA decay must be in [0, 1)")
     return args
 
 
@@ -217,26 +230,36 @@ def main():
     test = make_streams(tokens[second:], args.batch_size).to(args.device)
     config = {key: getattr(args, key) for key in ("width", "depth", "dropout", "neuron", "spike")}
     model = ByteSNN(**config).to(args.device)
+    ema_model = make_ema_model(model, args.ema_decay)
     optimizer = make_optimizer(model, args.learning_rate)
     scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, args.epochs,
                                                           eta_min=args.learning_rate/20)
     history, best_loss = [], float("inf")
     args.checkpoint.parent.mkdir(parents=True, exist_ok=True)
     for epoch in range(1, args.epochs+1):
-        training = run_epoch(model, train, optimizer, f"Epoch {epoch}/{args.epochs}")
+        training = run_epoch(model, train, optimizer, f"Epoch {epoch}/{args.epochs}",
+                             ema_model=ema_model)
         held_out = run_epoch(model, validation)
+        ema_validation = run_epoch(ema_model.module, validation)
+        candidate, selected_loss, weight_source = model, held_out["loss"], "online"
+        if ema_validation["loss"] < selected_loss:
+            candidate, selected_loss, weight_source = ema_model.module, ema_validation["loss"], "ema"
         scheduler.step()
-        history.append({"train": training, "validation": held_out})
+        history.append({"train": training, "validation": held_out, "ema_validation": ema_validation})
         print(f"Validation: BPB={held_out['bpb']:.4f}, next-byte accuracy={held_out['accuracy']:.2%}, H={held_out['entropy']:.3f} bits")
-        print(generate(model, args.prompt, args.generate_bytes, args.device))
-        if held_out["loss"] < best_loss:
-            best_loss = held_out["loss"]
-            torch.save({"weights": deepcopy(model.state_dict()), "optimizer": optimizer.state_dict(),
+        print(f"EMA validation: BPB={ema_validation['bpb']:.4f}, next-byte accuracy={ema_validation['accuracy']:.2%}, H={ema_validation['entropy']:.3f} bits")
+        print(generate(candidate, args.prompt, args.generate_bytes, args.device))
+        if selected_loss < best_loss:
+            best_loss = selected_loss
+            torch.save({"weights": deepcopy(candidate.state_dict()),
+                        "training_weights": deepcopy(model.state_dict()),
+                        "optimizer": optimizer.state_dict(), "weight_source": weight_source, "ema_decay": args.ema_decay,
                         "epoch": epoch, "config": config, "history": history}, args.checkpoint)
     best = torch.load(args.checkpoint, map_location=args.device, weights_only=True)
     model.load_state_dict(best["weights"])
     final = run_epoch(model, test)
-    print(f"Selected epoch {best['epoch']}: test BPB={final['bpb']:.4f}, next-byte accuracy={final['accuracy']:.2%}")
+    print(f"Selected {best['weight_source']} weights from epoch {best['epoch']}: "
+          f"test BPB={final['bpb']:.4f}, next-byte accuracy={final['accuracy']:.2%}")
     check_continuation(model, args.checkpoint, args.device)
     print(f"Weights: {args.checkpoint}; stream memory: {args.checkpoint.parent / 'states.pt'}")
 

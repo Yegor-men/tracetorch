@@ -1,0 +1,11 @@
+cff-version: 1.2.0
+message: "Please cite traceTorch using this metadata and identify the version or commit used."
+type: software
+title: traceTorch
+authors:
+  - family-names: Menovchshikov
+    given-names: Yegor
+repository-code: "https://github.com/Yegor-men/tracetorch"
+url: "https://yegor-men.github.io/tracetorch/"
+license: MIT
+version: 1.0.0.dev0

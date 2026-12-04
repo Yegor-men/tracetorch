@@ -42,6 +42,14 @@ notebooks for exploration and complete Python programs alongside them.
 You can use the :doc:`reference/index` whenever you need a method signature,
 parameter constraint or the exact update for a particular layer.
 
+Citation
+--------
+
+The repository includes `citation metadata
+<https://github.com/Yegor-men/tracetorch/blob/main/CITATION.cff>`_. GitHub's
+**Cite this repository** menu provides a formatted citation and BibTeX. Include
+the version used in your work, or the commit hash for a development checkout.
+
 .. toctree::
    :maxdepth: 2
    :caption: Documentation

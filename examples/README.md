@@ -41,7 +41,14 @@ python examples/alice_language_model/main.py
 
 Programs select CUDA when available; use `--device cpu` to select CPU execution. `--help` lists training controls. Defaults use the complete available training split with separate validation data, and the official test split is evaluated after selecting weights. Sample limits and reduced epoch counts are explicit development options.
 
-Training uses one non-nested tqdm bar per epoch. Classifiers report cross-entropy, accuracy and predictive entropy, then show textual predictions for fixed validation examples. The language model reports bits per byte, next-byte accuracy and entropy, and generates text between epochs. Programs do not open plotting windows; notebooks render the corresponding observations and additional experiments.
+Training uses one non-nested tqdm bar per epoch. Classifiers report cross-entropy, accuracy and predictive entropy, then show textual predictions for fixed validation examples. The language model reports bits per byte, next-byte accuracy and entropy, and generates text between epochs. Programs do not open plotting windows. Notebook training displays update in place and retain one final learning figure, followed by predictions from selected epochs.
+
+Each program maintains an exponential moving average of its parameters after
+optimizer updates. `--ema-decay` controls its decay and defaults to `0.995`.
+Current and averaged weights are evaluated on validation data; the smallest
+validation loss across both sources and all epochs selects the final model.
+The selected weights are evaluated on the test split once. Sequence states are
+reset and recomputed for each evaluation model.
 
 MNIST delivers a 28 × 28 frame at every step with just one coordinate revealed. Its memory accumulates those frames, and the CNN reads only that accumulated state after step 784. SHD and the custom neuron process auditory event bins through spiking recurrent blocks. The language model predicts after each input and detaches states after every weight update while preserving their numerical context.
 
@@ -49,7 +56,7 @@ MNIST delivers a 28 × 28 frame at every step with just one coordinate revealed.
 
 Downloaded data is shared under `examples/data/`. MNIST's image source and SHD's event recordings are downloaded when needed. The language example preserves the original Project Gutenberg source and licence; `--corpus PATH` selects another uncompressed byte corpus and `--max-bytes` explicitly bounds a development workload.
 
-Each example writes its validation-selected weights to `checkpoints/model.pt` inside its own folder. That checkpoint also records the architecture configuration, selected epoch, optimizer state and learning history. The continuation examples separately write `checkpoints/states.pt` with hidden states, the next-input position and the input needed to reproduce the continuation.
+Each example writes its validation-selected weights to `checkpoints/model.pt` inside its own folder. That checkpoint also records the selected weight source, EMA decay, architecture configuration, selected epoch and learning history. The active training weights are saved separately beside their optimizer state. The continuation examples separately write `checkpoints/states.pt` with hidden states, the next-input position and the input needed to reproduce the continuation.
 
 For an independent sequence, reset states. To resume an unfinished sequence, load the same weights and its saved states without resetting them. The tutorials demonstrate this distinction and check the remaining outputs against uninterrupted processing.
 
