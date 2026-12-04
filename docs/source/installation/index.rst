@@ -1,28 +1,31 @@
 Installation
 ============
 
-We can install traceTorch into a Python environment with pip:
-
-.. code-block:: bash
-
-   pip install tracetorch
-
-The library depends on PyTorch, so we'll need a PyTorch installation that supports
-the CPU or GPU we plan to use. traceTorch requires Python 3.8 or newer, although
-the selected PyTorch release may require a newer version.
-
-Getting the examples
---------------------
-
-The runnable examples live in the repository, with a notebook beside each program
-when a tutorial is available. To get that source and install the downloaded
-version of the library:
+These pages describe the development version, ``1.0.0.dev0``. Install the
+repository checkout to use the API and examples shown here:
 
 .. code-block:: bash
 
    git clone https://github.com/Yegor-men/tracetorch.git
    cd tracetorch
    pip install -e .
+
+traceTorch 1.0 requires Python 3.9 or newer and PyTorch 2.0 or newer.
+PyTorch is its only direct runtime dependency and brings its own dependencies.
+Choose a PyTorch release that supports your Python version and intended CPU or
+GPU. More recent PyTorch releases can require a newer Python version.
+
+Building the package uses setuptools 77.0.3 or newer and wheel. Pip installs
+these in an isolated build environment when needed. The test extra adds pytest
+7 or newer. Practical examples declare their dataset, plotting, progress bar
+and notebook packages in their own requirements files, while
+``docs/requirements.txt`` declares the documentation tools.
+
+Getting the examples
+--------------------
+
+The runnable examples are included in the repository we just installed, with a
+notebook beside each program when a tutorial is available.
 
 We can now run :doc:`../quickstart` without installing anything else or downloading
 a dataset:
@@ -47,10 +50,10 @@ its ``main.py``. For MNIST, using the terminal in the downloaded repository:
    pip install -r examples/mnist/requirements.txt
    python examples/mnist/main.py --device cpu
 
-The program trains the model and saves figures and a checkpoint inside
-``examples/mnist``. Downloaded data goes into the shared ``examples/data`` folder,
-so another example using MNIST can reuse it. Other example folders follow the
-same pattern, with their own requirements and main files.
+The program trains the model and saves a checkpoint inside ``examples/mnist``.
+The notebook displays the figures. Downloaded data goes into the shared
+``examples/data`` folder, so another example using MNIST can reuse it. Other
+example folders follow the same pattern, with their own requirements and main files.
 
 Working through a notebook
 --------------------------
@@ -70,6 +73,18 @@ use the environment where the example's packages are installed.
 The web :doc:`../tutorials/index` display these same notebooks with their saved
 figures and results. ``main.py`` is the complete automatic version, while
 ``tutorial.ipynb`` provides the explanation and room to experiment.
+
+Installing the published release
+--------------------------------
+
+Version ``0.19.2`` is the latest published release and can be installed from PyPI:
+
+.. code-block:: bash
+
+   pip install tracetorch==0.19.2
+
+Its source and README are available at the
+`v0.19.2 tag <https://github.com/Yegor-men/tracetorch/tree/v0.19.2>`_.
 
 Working on the documentation
 ----------------------------

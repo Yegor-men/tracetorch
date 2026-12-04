@@ -48,8 +48,8 @@ def test_state_checkpoints_are_unique_independent_and_separate_from_weights():
         torch.testing.assert_close(value, weights[key])
     with pytest.raises(ValueError, match="extra"):
         model.load_states({**states, "net.0.raw_gain": torch.ones(4)})
-    with pytest.raises(ValueError, match="missing"):
-        model.load_states({})
+    model.load_states({})
+    torch.testing.assert_close(model.net[0].mem, states["net.0.mem"] + 1)
     model.reset_states()
     with pytest.raises(ValueError, match="Shape mismatch"):
         model.load_states({**states, "net.0.mem": torch.zeros(2, 3)})
@@ -124,19 +124,78 @@ def test_save_omits_uninitialized_states_and_owns_detached_snapshots():
     torch.testing.assert_close(saved["layer.mem"], torch.ones(2, 4))
 
 
-def test_partial_state_loading_preserves_unspecified_states_and_parameters():
+@pytest.mark.parametrize("initialized", [0, 1, 2])
+def test_empty_partial_and_full_snapshots_resume_only_the_saved_branches(initialized, tmp_path):
+    source, restored = tt.Model(), tt.Model()
+    for model in (source, restored):
+        model.branches = nn.ModuleList([StatefulLayer(), StatefulLayer()])
+    restored.load_state_dict(source.state_dict())
+    for branch in source.branches[:initialized]:
+        branch(torch.full((2, 4), 2.0))
+
+    checkpoint = tmp_path / "states.pt"
+    torch.save(source.save_states(), checkpoint)
+    states = torch.load(checkpoint, weights_only=True)
+    restored.load_states(states)
+    assert len(states) == initialized
+    for index, (original, resumed) in enumerate(zip(source.branches, restored.branches)):
+        if original.mem is None:
+            assert resumed.mem is None
+        else:
+            assert resumed.mem.data_ptr() != states[f"branches.{index}.mem"].data_ptr()
+        x = torch.full((2, 4), 3.0)
+        torch.testing.assert_close(resumed(x), original(x))
+
+
+@pytest.mark.parametrize("strict", [True, False])
+def test_partial_state_loading_preserves_unspecified_states_and_parameters(strict):
     model = tt.Model()
     model.layer = StatefulLayer(("mem", "other"))
     model.layer(torch.ones(2, 4))
     weight = model.layer.raw_gain.detach().clone()
-    model.load_states({"layer.mem": torch.full((2, 4), 3.0),
-                       "unrelated": torch.zeros(1)}, strict=False)
+    model.load_states({"layer.mem": torch.full((2, 4), 3.0)}, strict=strict)
     torch.testing.assert_close(model.layer.mem, torch.full((2, 4), 3.0))
     torch.testing.assert_close(model.layer.other, torch.ones(2, 4))
     torch.testing.assert_close(model.layer.raw_gain, weight)
 
 
+def test_nonstrict_state_loading_skips_unknown_paths():
+    model = tt.Model()
+    model.layer = StatefulLayer()
+    model.load_states({"layer.mem": torch.ones(2, 4), "unrelated": torch.zeros(1)}, strict=False)
+    torch.testing.assert_close(model.layer.mem, torch.ones(2, 4))
+
+
+def test_state_loading_preserves_saved_dtype_and_can_convert_it_explicitly(device):
+    model = tt.Model()
+    model.layer = StatefulLayer().to(device)
+    saved = {"layer.mem": torch.full((2, 4), 3.0, dtype=torch.float64, requires_grad=True)}
+    model.load_states(saved)
+    assert model.layer.mem.dtype == torch.float64
+    assert model.layer.mem.device == model.layer.raw_gain.device
+    assert not model.layer.mem.requires_grad
+
+    model.load_states(saved, device="cpu", dtype=torch.float32)
+    assert model.layer.mem.dtype == torch.float32
+    assert model.layer.mem.device.type == "cpu"
+    assert saved["layer.mem"].dtype == torch.float64
+    assert saved["layer.mem"].requires_grad
+
+
+def test_state_loading_rejects_an_incompatible_live_batch_without_changing_memory():
+    model = tt.Model()
+    model.layer = StatefulLayer()
+    model.layer(torch.ones(2, 4))
+    with pytest.raises(ValueError, match="Shape mismatch"):
+        model.load_states({"layer.mem": torch.ones(3, 4)})
+    torch.testing.assert_close(model.layer.mem, torch.ones(2, 4))
+    model.reset_states()
+    model.load_states({"layer.mem": torch.ones(3, 4)})
+    torch.testing.assert_close(model.layer(torch.ones(3, 4)), torch.full((3, 4), 1.5))
+
+
 @pytest.mark.parametrize("invalid,error", [(torch.zeros(2, 3), ValueError),
+                                         (torch.empty(2, 4, device="meta"), NotImplementedError),
                                          ("not a tensor", TypeError)])
 def test_invalid_checkpoint_is_validated_before_any_state_is_changed(invalid, error):
     model = tt.Model()

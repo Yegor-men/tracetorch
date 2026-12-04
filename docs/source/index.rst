@@ -4,6 +4,14 @@ traceTorch
 .. image:: _static/tracetorch_banner.png
    :alt: traceTorch banner
 
+.. note::
+
+   These pages describe traceTorch ``1.0.0.dev0``, the development version of
+   the upcoming 1.0 release. Install the repository checkout using
+   :doc:`installation/index` to follow these examples. The latest published
+   release is ``0.19.2``; its source and README are available at the
+   `v0.19.2 tag <https://github.com/Yegor-men/tracetorch/tree/v0.19.2>`_.
+
 A recurrent model uses earlier inputs to make sense of what it sees now.
 Spiking neural networks do this with neurons that integrate input, retain a
 decaying membrane state and produce firing events. GRUs and LSTMs keep their

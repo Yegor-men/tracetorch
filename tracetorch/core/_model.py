@@ -94,23 +94,28 @@ class Model(nn.Module):
             if getattr(layer, name) is not None
         }
 
-    def load_states(self, states: Dict[str, torch.Tensor], strict: bool = True, device=None) -> None:
+    def load_states(self, states: Dict[str, torch.Tensor], strict: bool = True,
+                    device=None, dtype=None) -> None:
         """Load a hidden-state checkpoint without modifying model parameters.
 
-        Strict mode rejects missing and extra state names. Existing shapes and
-        declared trailing shapes are checked. Loaded tensors are detached and
-        copied, so subsequent updates do not mutate the checkpoint dictionary.
-        Device defaults to the layer's parameters, buffers, or saved tensor.
+        Only supplied states are updated; an empty dictionary is valid. Strict
+        mode rejects unknown state paths. With strict=False, those paths are
+        ignored. Existing shapes and declared trailing shapes are checked.
+        Loaded tensors are detached copies, so subsequent updates do not mutate
+        the checkpoint dictionary. Device defaults to the layer's parameters,
+        buffers, or saved tensor. Dtype defaults to each saved tensor's dtype;
+        an explicit dtype converts every supplied state. Validation and copying
+        finish before any live states are replaced.
         """
         slots = list(self._state_slots())
         expected = {full_name for full_name, _, _ in slots}
         if strict:
-            missing = expected - states.keys()
             extra = states.keys() - expected
-            if missing or extra:
-                raise ValueError(f"State keys do not match: missing={sorted(missing)}, extra={sorted(extra)}")
+            if extra:
+                raise ValueError(f"Unknown state paths: extra={sorted(extra)}")
 
         # Validate everything before changing any state.
+        restored = []
         for full_name, layer, name in slots:
             if full_name not in states:
                 continue
@@ -124,17 +129,17 @@ class Model(nn.Module):
             if current is not None and current.shape != tensor.shape:
                 raise ValueError(f"Shape mismatch for {full_name}: expected {current.shape}, got {tensor.shape}")
 
-        for full_name, layer, name in slots:
-            if full_name not in states:
-                continue
-            tensor = states[full_name]
             target_device = device
             if target_device is None:
                 parameter = next(layer.parameters(), None)
                 buffer = next(layer.buffers(), None)
                 target_device = (parameter.device if parameter is not None else
                                  buffer.device if buffer is not None else tensor.device)
-            setattr(layer, name, tensor.detach().to(target_device).clone())
+            copy = tensor.detach().to(device=target_device, dtype=dtype).clone()
+            restored.append((layer, name, copy))
+
+        for layer, name, tensor in restored:
+            setattr(layer, name, tensor)
 
     def reset_states(self) -> None:
         """Set all hidden states to None for lazy initialization next forward."""

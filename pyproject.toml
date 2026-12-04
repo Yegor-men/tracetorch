@@ -4,11 +4,11 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "tracetorch"
-version = "0.19.2"
+version = "1.0.0.dev0"
 authors = [{ name = "Yegor Menovchshikov", email = "yegor.mn@gmail.com" }]
 description = "Stateful recurrent layers for PyTorch."
 readme = "README.md"
-requires-python = ">=3.8"
+requires-python = ">=3.9"
 license = "MIT"
 dependencies = ["torch>=2.0.0"]
 classifiers = [

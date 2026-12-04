@@ -38,7 +38,7 @@ For recordings with a known frame duration we can also express the horizon
 in seconds. For text it counts bytes, with no assigned physical duration.
 ``tt.utils.convert_decay`` converts between these descriptions, including
 half-life when we specifically want the time for a trace to fall by half.
-The :doc:`../tutorials/shd` tutorial uses the recording length to choose decays,
+The :doc:`../tutorials/shd` tutorial relates decays to its recording time bins,
 while :doc:`../tutorials/language_model` explores uniform random decays without
 choosing a single sequence duration in advance.
 
@@ -94,8 +94,9 @@ probability :math:`g(z)` and uses that same surrogate derivative. With
 gives its gradient. The smooth intensity also enters the next reset; changing
 the firing function changes the forward dynamics as well as the output values.
 
-The :doc:`../tutorials/mnist` tutorial plots the hard output, smooth function
-and surrogate derivative, then follows them into a training update.
+The :doc:`../tutorials/shd` tutorial plots the hard and smooth outputs and their
+derivatives. The :doc:`../tutorials/language_model` notebook compares their
+learning behavior in a small byte-prediction experiment.
 
 Representing positive and negative events
 -----------------------------------------

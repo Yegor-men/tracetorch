@@ -7,13 +7,23 @@ pip install -e '.[test]'
 python -m pytest
 ```
 
-Tests run manually. Pushes, tags and releases do not invoke this suite; the
-documentation workflow builds and deploys the website separately.
+Run these tests locally before pushing. The CI workflow also runs them for every
+push and pull request, and can be started manually from GitHub's Actions tab.
+It uses Python 3.9 with PyTorch 2.0 on Linux, Python 3.12 and 3.14 with the latest
+compatible CPU PyTorch on Linux, and Python 3.14 on Windows and macOS.
+
+A separate CI job builds the source archive and wheel, checks their package
+metadata, runs the tests against the installed wheel outside the checkout, runs
+the download-free quickstart, and verifies the tests shipped in the source
+archive. CUDA cases are skipped on these CPU runners. The publishing workflow
+runs the same checks for the release's commit and waits for success before
+uploading to PyPI. The documentation workflow builds and deploys the website
+separately; practical training runs and notebooks are verified during authoring.
 
 Tests are organized by permanent behavior, not by development milestones:
 
-- `core/test_layer.py`: parameter/state definitions, lazy allocation, reset/detach, learnability, compilation, and weight loading. These tests use the generic base layer.
-- `core/test_model.py`: recursive operations, containers/shared objects, model overrides, and independent hidden-state checkpoints. Minimal test layers isolate the model machinery from neuron dynamics.
+- `core/test_layer.py`: parameter/state definitions, lazy allocation, reset/detach, device/dtype conversion of allocated states, learnability, compilation, and weight loading. These tests use the generic base layer, with a temporal continuation check for conversions.
+- `core/test_model.py`: recursive operations, containers/shared objects, model overrides, and independent hidden-state checkpoints. Empty and partial snapshots restore the branches that ran, preserve unspecified states, and validate tensors and conversions before changing live memory. Minimal test layers isolate the model machinery from neuron dynamics.
 - `test_snn.py`: all 32 public variants against an independent scalar oracle, including smooth firing; hand-calculated trajectories, threshold boundaries, delayed reset, separate signed event history, output-scale isolation, and independent parallel instances.
 - `test_rnn.py`: trajectories against mapped PyTorch RNN/LSTM cells and explicit scalar GRU equations, plus shape and instance-independence checks.
 - `test_autograd.py`: analytical temporal derivatives, detach/reset boundaries, numerical gradient checks for every SNN variant using smooth firing where applicable, separate threshold/reset and dual-trace gradient paths, prescribed spike surrogate gradients, and RNN input/weight gradient comparisons. Finite-gradient smoke checks are supplementary, not proofs of gradient correctness.

@@ -2,24 +2,24 @@ Following a sequence through the model
 ======================================
 
 A layer keeps its states until we change them, so the first question in a
-stateful model is where one sequence ends and another begins. We'll use image
-patches and text streams to see how that choice affects both the numerical memory
+stateful model is where one sequence ends and another begins. We'll use sparse
+image frames and text streams to see how that choice affects both the numerical memory
 and the calculations PyTorch keeps for training.
 
 Independent sequences and batches
 ---------------------------------
 
-In the MNIST example, an image becomes 49 patches. Those patches belong to one
-sequence, so we keep the states while reading them. The next batch contains
-different images, which means its first patch needs fresh states:
+In the MNIST example, an image arrives as 784 sparse frames, each revealing
+one coordinate. We retain its pixel memories throughout that sequence and
+classify only after the final pixel. A new image batch needs fresh states:
 
 .. code-block:: python
 
-   for sequence, labels in dataloader:
+   for images, labels in dataloader:
        model.reset_states()
-       for timestep in sequence:
-           output = model(timestep)
-       loss = loss_fn(output, labels)
+       for frame in pixel_frames(images, order):
+           model(frame)
+       loss = loss_fn(model.classify(), labels)
 
 The reset sets declared states to ``None``. On the next forward call, the layer
 allocates zeros using that input's leading dimensions, device and data type.
@@ -142,11 +142,17 @@ The surrounding model sees ``[B, 32, H, W]``, while the neuron sees and stores
 states in ``[B, H, W, 32]`` layout. This makes each spatial location an independent
 state position; a convolution can mix neighboring positions when the task needs it.
 
-We also move the model to its intended device and data type before beginning
-a sequence. Hidden states are plain tensor attributes, so moving a model after
-it has started processing inputs doesn't automatically move those existing states.
-For an independent sequence we can reset first; for a continuation we can load
-the saved states onto the destination model.
+We can choose the model's device and data type with ordinary PyTorch calls.
+For registered layers, ``model.to(device=device, dtype=torch.float64)`` converts
+parameters, compiled parameter caches and existing floating-point hidden states.
+``model.double()`` and ``model.float()`` work the same way. Integer state tensors
+keep their dtype during these conversions. Newly allocated states take their
+device and dtype from the input, so inputs should use the intended device and
+data type too.
+
+Layers kept in plain Python containers participate in traceTorch's state
+operations. Register them with PyTorch, for example in ``nn.ModuleList``, when
+they also need to participate in ``model.to()`` and parameter discovery.
 
 Saving an unfinished sequence
 -----------------------------
@@ -164,6 +170,25 @@ separately when we need to continue that sequence:
 without changing that saved snapshot. To resume, we construct the same model,
 load its weights, load its hidden states, and continue from the saved input
 position. Resetting after loading would discard the very history we're restoring.
+
+The dictionary keys identify each state by its layer path. Only initialized
+states are saved, and ``load_states()`` updates only the paths in that dictionary.
+An empty snapshot is valid. Other states keep their current values; on a newly
+constructed model they remain uninitialized. ``strict=True`` checks for unknown
+paths, while ``strict=False`` skips them. Supplied states must satisfy their
+declared trailing shapes and match any existing state shape. Reset the receiving
+states first when restoring a sequence with a different batch size.
+
+Loading preserves the saved dtype and uses the receiving layer's device by
+default. We can choose either explicitly when restoring memory:
+
+.. code-block:: python
+
+   model.double()
+   model.load_states(saved_states, device=device, dtype=torch.float64)
+
+Here the explicit dtype converts every supplied state tensor. State loading
+validates and copies the supplied tensors before replacing any live states.
 
 For independent images or recordings, the next input starts from zero anyway,
 so a hidden-state file isn't needed. The practical examples keep ``model.pt``

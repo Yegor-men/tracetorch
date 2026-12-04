@@ -1,6 +1,7 @@
 """Contracts for generic parameter and state management."""
 
 import io
+import inspect
 
 import pytest
 import torch
@@ -215,21 +216,50 @@ def test_compiled_buffers_follow_dtype_and_are_never_in_weight_checkpoints(devic
     stream.seek(0)
     saved = torch.load(stream, weights_only=True)
     assert set(saved) == {"raw_beta", "raw_threshold"}
-    layer.reset_states()
     layer.double()
     assert layer.beta.dtype == layer.raw_beta.dtype == torch.float64
     assert all(buffer.dtype == torch.float64 for buffer in layer.buffers())
     assert layer.beta.device == layer.raw_beta.device == reference.device
+    assert layer.mem.dtype == torch.float64
+    torch.testing.assert_close(layer.mem, reference.double() * 0)
+    layer.reset_states()
     layer.zero_states(torch.ones(2, 4, dtype=torch.float64, device=device))
     assert layer.mem.dtype == torch.float64
 
 
+def test_registered_states_follow_module_conversion_and_keep_temporal_gradients(device):
+    model = nn.Sequential(tt.snn.LI(4, beta=0.5, learn_beta=False))
+    x = torch.ones(2, 4, requires_grad=True)
+    model(x)
+    model[0].define_state("count", (), dim=None)
+    model[0].define_state("unused", (4,))
+    model[0].count = torch.ones(2, dtype=torch.long)
+
+    model.to(device=device, dtype=torch.float64)
+    assert model[0].mem.device == model[0].raw_beta.device
+    assert model[0].mem.dtype == torch.float64
+    assert model[0].raw_beta.dtype == torch.float64
+    assert model[0].count.dtype == torch.long
+    assert model[0].count.device == model[0].raw_beta.device
+    assert model[0].unused is None
+    assert set(model.state_dict()) == {"0.raw_beta"}
+    output = model(torch.ones(2, 4, device=device, dtype=torch.float64))
+    torch.testing.assert_close(output, torch.full_like(output, 1.5))
+    output.sum().backward()
+    torch.testing.assert_close(x.grad, torch.full_like(x, 0.5))
+    model.float()
+    assert model[0].mem.dtype == model[0].raw_beta.dtype == torch.float32
+
+
 @pytest.mark.parametrize("assign", [False, True])
 def test_weight_loading_invalidates_caches_through_parent_module(assign):
+    if assign and "assign" not in inspect.signature(nn.Module.load_state_dict).parameters:
+        pytest.skip("PyTorch 2.0 supports only copying weight loads")
     model = nn.Sequential(_decay_layer(0.9, learnable=False))
     source = nn.Sequential(_decay_layer(0.5))
     model[0].compile_parameters()
-    model.load_state_dict(source.state_dict(), assign=assign)
+    kwargs = {"assign": True} if assign else {}
+    model.load_state_dict(source.state_dict(), **kwargs)
     assert not list(model[0].buffers())
     assert not model[0].raw_beta.requires_grad
     torch.testing.assert_close(model[0].beta, torch.full((4,), 0.5))

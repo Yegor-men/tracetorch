@@ -20,6 +20,16 @@ class Layer(nn.Module):
         self._dynamic_params = {}
         self._parameter_learnability = {}
 
+    def _apply(self, fn, *args, **kwargs):
+        # Include plain state attributes in PyTorch device/dtype conversions.
+        # Forward optional arguments to support both old and new PyTorch versions.
+        super()._apply(fn, *args, **kwargs)
+        for name in self._state_names:
+            state = getattr(self, name)
+            if state is not None:
+                setattr(self, name, fn(state))
+        return self
+
     def define_parameter(
             self,
             name: str,

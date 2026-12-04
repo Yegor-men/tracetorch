@@ -1,57 +1,56 @@
-# Examples and their tutorials
+# Training programs and exploratory tutorials
 
-Each folder contains one example, with `main.py` as the program that trains and saves the model. When a tutorial is available, `tutorial.ipynb` sits beside it and builds the same solution through explanations, code cells, figures and experiments. The folder's `requirements.txt` contains the additional packages for both versions.
+Each example contains a complete `main.py`, a `tutorial.ipynb` and local requirements covering both. The program trains the practical model. The notebook develops it through explanations, visualizations and controlled experiments, with room to try alternatives before training the final architecture.
 
-The practical tasks show how to build and train models with traceTorch. Their small training budgets leave room to inspect results and try changes; they are not intended to produce state-of-the-art models. The [online tutorials](https://yegor-men.github.io/tracetorch/tutorials/index.html) show the notebooks with saved results, so reading them needs no local documentation build.
+After installing traceTorch with `pip install -e .`, install an example's requirements and run its program:
 
-After cloning the repository and installing it with `pip install -e .`, you can run the small, download-free quickstart:
+```bash
+pip install -r examples/mnist/requirements.txt
+python examples/mnist/main.py
+```
+
+Use `jupyter lab` or your notebook editor to open the neighboring tutorial. Run it from a fresh kernel to include its experiments and saved outputs. Each notebook defines its own model and training procedure; it does not import a finished program to skip the lesson.
+
+| Example | Temporal question | Experiments in the notebook |
+| --- | --- | --- |
+| `mnist/` | Can a layer retain an image revealed one pixel at a time? | Image accumulation at different decays, gradient into retention, prediction snapshots and changed arrival order |
+| `shd/` | Can recurrent spiking features distinguish auditory patterns with a label only at the end? | Synapse/membrane response, firing functions, a small timing task, heterogeneous dynamics and disrupted event order |
+| `custom_neuron/` | Can several histories per feature help model auditory timescales? | Matrix state declarations, mixture interventions, real recording responses and restored continuation |
+| `alice_language_model/` | Can recurrent temporal blocks predict every next byte? | Neuron choices, hard/smooth firing, matched causal attention blocks, parameter/state size, attention maps and generated continuations |
+
+The two SHD tutorials form a connected example of changing a model's temporal
+operator. The first uses built-in neurons; the second defines matrix-shaped
+histories and uses them in the same auditory classification workflow. Their
+observations motivate changes to explore in a new experiment. Each comparison
+describes the particular model and training protocol it uses.
+
+The download-free quickstart is a smaller introduction to the interface:
 
 ```bash
 python examples/quickstart/main.py
 ```
 
-For a practical example, install its requirements and run its main file. For MNIST that is:
+## Run the complete models
 
 ```bash
-pip install -r examples/mnist/requirements.txt
-python examples/mnist/main.py --device cpu
+python examples/mnist/main.py
+python examples/shd/main.py
+python examples/custom_neuron/main.py
+python examples/alice_language_model/main.py
 ```
 
-Those requirements also install JupyterLab, so you can run `jupyter lab` and open `examples/mnist/tutorial.ipynb` if you'd like to work through the lesson. Each notebook contains its own explanation and model code; it doesn't require running the complete program first.
+Programs select CUDA when available; use `--device cpu` to select CPU execution. `--help` lists training controls. Defaults use the complete available training split with separate validation data, and the official test split is evaluated after selecting weights. Sample limits and reduced epoch counts are explicit development options.
 
-| Folder | What we'll explore |
-| --- | --- |
-| `quickstart/` | Remembering an initial random value through later zero inputs; only the library's runtime packages are needed |
-| `mnist/` | Reading 49 image patches, training from the final output and inspecting predictions |
-| `shd/` | Filtering auditory events, retaining features at different decays and using compiled evaluation |
-| `alice_language_model/` | Predicting bytes with a residual SNN, updating every timestep and restoring an unfinished stream |
-| `custom_neuron/` | Declaring matrix-shaped synaptic histories and learning how to mix them |
+Training uses one non-nested tqdm bar per epoch. Classifiers report cross-entropy, accuracy and predictive entropy, then show textual predictions for fixed validation examples. The language model reports bits per byte, next-byte accuracy and entropy, and generates text between epochs. Programs do not open plotting windows; notebooks render the corresponding observations and additional experiments.
 
-The folder names don't impose a lesson order. The documentation suggests a reading path, and an example can have additional supporting files as it grows; `main.py` remains the entry point. A folder without `tutorial.ipynb` simply has no accompanying walkthrough.
+MNIST delivers a 28 × 28 frame at every step with just one coordinate revealed. Its memory accumulates those frames, and the CNN reads only that accumulated state after step 784. SHD and the custom neuron process auditory event bins through spiking recurrent blocks. The language model predicts after each input and detaches states after every weight update while preserving their numerical context.
 
-## Data and saved results
+## Data and continuation
 
-All examples share downloaded data under `examples/data/`. In particular, MNIST and the custom-neuron example reuse the same images. Each example keeps its own generated results, for example:
+Downloaded data is shared under `examples/data/`. MNIST's image source and SHD's event recordings are downloaded when needed. The language example preserves the original Project Gutenberg source and licence; `--corpus PATH` selects another uncompressed byte corpus and `--max-bytes` explicitly bounds a development workload.
 
-```text
-examples/
-├── data/
-└── alice_language_model/
-    ├── main.py
-    ├── tutorial.ipynb
-    ├── requirements.txt
-    ├── figures/
-    └── checkpoints/
-        ├── model.pt
-        └── states.pt
-```
+Each example writes its validation-selected weights to `checkpoints/model.pt` inside its own folder. That checkpoint also records the architecture configuration, selected epoch, optimizer state and learning history. The continuation examples separately write `checkpoints/states.pt` with hidden states, the next-input position and the input needed to reproduce the continuation.
 
-`model.pt` holds learned weights, optimizer state and the configuration needed to reconstruct the model. The continuation examples also write `states.pt`, which holds hidden-state snapshots and the position of the next input. Independent image and recording tasks start from reset states, so they only need the model checkpoint. Running an example again replaces its default result files; you can copy a run's folder when you want to retain it.
+For an independent sequence, reset states. To resume an unfinished sequence, load the same weights and its saved states without resetting them. The tutorials demonstrate this distinction and check the remaining outputs against uninterrupted processing.
 
-Notebooks use `../data` and their local `checkpoints` folder when running from their own example folder. The programs resolve these defaults from `main.py`, so their data and output locations don't change with the terminal's working folder.
-
-## Workload choices
-
-The practical programs select CUDA when available; `--device cpu` reproduces the CPU setup used in the tutorials. Use `--help` to see the training and output options. Defaults use small subsets or a bounded amount of text, while zero MNIST/SHD sample limits select the full split.
-
-SHD still downloads its full source dataset before selecting recordings, so its initial download can be much longer than training. The language example preserves Project Gutenberg's source and licence for [Alice's Adventures in Wonderland](https://www.gutenberg.org/ebooks/11); `--corpus /path/to/enwik8 --max-bytes 100000` lets you use a local uncompressed corpus instead.
+Generated checkpoints, downloads and documentation builds are build artifacts. Figures in the tutorials are saved notebook outputs. There are no separate versioned measurement manifests.

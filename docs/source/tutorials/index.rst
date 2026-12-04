@@ -1,11 +1,12 @@
 Tutorials
 =========
 
-These tutorials show how to build and train models with traceTorch. We'll work
-through three tasks—handwritten digits, auditory events and next-byte
-prediction—then extend the image task with a custom neuron. The small workloads
-give us time to inspect what happens and try changes; the goal is to understand
-the models and their training, rather than produce state-of-the-art results.
+The tutorials use four different questions about temporal memory: accumulating
+an image delivered one pixel at a time, recognizing a recording with a final
+label, extending auditory memory with a custom neuron, and predicting every next
+byte in a passage. They develop useful models through small experiments,
+figures and interpretation. The adjacent programs run the final training
+workflows with progress bars and intermediate predictions.
 
 You can read each notebook here with its saved figures, or open it and work
 through the cells yourself. To get the source, follow :doc:`../installation/index`:
@@ -19,7 +20,7 @@ The links below open those files on GitHub.
    * - Task
      - Notebook
      - Complete program
-   * - Image patches
+   * - Retaining a sparse image
      - `MNIST notebook <https://github.com/Yegor-men/tracetorch/blob/main/examples/mnist/tutorial.ipynb>`_
      - `MNIST program <https://github.com/Yegor-men/tracetorch/blob/main/examples/mnist/main.py>`_
    * - Auditory events
@@ -37,16 +38,21 @@ figures and ``checkpoints/model.pt`` inside its own folder; where continuing
 an unfinished sequence matters, we'll save its memory in
 ``checkpoints/states.pt`` too.
 
-The order below is a suggested path. MNIST introduces stateful training and
-class-evidence accumulation. SHD adds synaptic filtering, varied decays and a
-feature accumulator with a learned readout. The language model uses residual
-context and one-step online updates. The custom-neuron lesson then explores
-state shapes and parameter transformations in more detail.
+MNIST begins with retention: every pixel needs to survive until a final
+classifier can read the image. SHD then asks neurons with varied timescales to
+form features from auditory events. The custom-neuron lesson extends the same
+task with matrix-shaped histories and learned mixtures. Language modeling
+changes the supervision to every timestep and compares recurrent temporal
+mixers with causal attention inside the same residual/FFN block structure.
+
+Each notebook includes explanatory detours and controlled alternatives. Its
+final architecture and training rule agree with the program; its purpose is
+to explain and investigate that solution, not simply duplicate the script.
 
 .. toctree::
    :maxdepth: 1
 
    mnist
    shd
-   language_model
    custom_layer
+   language_model

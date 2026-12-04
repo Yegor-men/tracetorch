@@ -1,337 +1,207 @@
-"""Read MNIST images as 49 patches and train from the final output.
+"""Recognize digits by retaining 784 separately revealed pixels.
 
-Run: python examples/mnist/main.py --device cpu
+Run: python examples/mnist/main.py --device cuda
 """
 
 import argparse
-import json
+from copy import deepcopy
+import math
 from pathlib import Path
-from time import perf_counter
 
-import matplotlib.pyplot as plt
 import torch
 from torch import nn
 from torch.nn import functional as F
-from torch.utils.data import DataLoader, Subset
-from torchvision import datasets, transforms
+from tqdm import tqdm
 
 import tracetorch as tt
-
 
 EXAMPLE_ROOT = Path(__file__).resolve().parent
 DATA_ROOT = EXAMPLE_ROOT.parent / "data"
 
-
-def images_to_patch_sequence(images):
-    """Convert [B, 1, 28, 28] images to [49, B, 16] patches in row order."""
-    if images.ndim != 4 or tuple(images.shape[1:]) != (1, 28, 28):
-        raise ValueError("Expected MNIST images with shape [B, 1, 28, 28]")
-    patches = F.unfold(images, kernel_size=4, stride=4)
-    return patches.permute(2, 0, 1).contiguous()
+from torch.utils.data import DataLoader, Subset
+from torchvision import datasets, transforms
 
 
-class PatchSNN(tt.Model):
-    """Process one [B, 16] patch and return ten scores for each image."""
-
-    def __init__(self):
+class PixelMemoryClassifier(tt.Model):
+    def __init__(self, beta=0.99):
         super().__init__()
-        self.net = nn.Sequential(
-            nn.Linear(16, 256),
-            tt.snn.LIB(256),
-            nn.Linear(256, 256),
-            tt.snn.LIB(256),
-            nn.Linear(256, 10),
-            tt.snn.LI(10, beta=0.9, beta_rank=0, learn_beta=False),
+        self.memory = tt.snn.LI(1, beta=beta, beta_rank=0)
+        self.readout = nn.Sequential(
+            nn.Conv2d(1, 16, 5, padding=2), nn.ReLU(), nn.MaxPool2d(2),
+            nn.Conv2d(16, 32, 3, padding=1), nn.ReLU(), nn.MaxPool2d(2),
+            nn.Flatten(), nn.Linear(32 * 7 * 7, 128), nn.ReLU(), nn.Linear(128, 10),
         )
 
-    def forward(self, patch):
-        return self.net(patch)
+    def forward(self, frame):
+        # Every spatial location owns its own scalar memory; channels are features.
+        return self.memory(frame.movedim(1, -1)).movedim(-1, 1)
+
+    def classify(self):
+        return self.readout(self.memory.mem.movedim(-1, 1))
 
 
-def get_dataloaders(data_root, batch_size, train_samples, test_samples, seed):
-    transform = transforms.ToTensor()
-    train = datasets.MNIST(data_root, train=True, download=True, transform=transform)
-    test = datasets.MNIST(data_root, train=False, download=True, transform=transform)
-    generator = torch.Generator().manual_seed(seed)
+def pixel_frames(images, order):
+    """Reveal exactly one coordinate per step, including black pixels with value zero."""
+    flat = images.flatten(1)
+    for pixel in order:
+        frame = torch.zeros_like(flat)
+        frame[:, pixel] = flat[:, pixel]
+        yield frame.view_as(images)
+
+
+def get_dataloaders(data_root, batch_size, train_samples=0, test_samples=0, seed=0):
+    source = datasets.MNIST(data_root, train=True, download=True, transform=transforms.ToTensor())
+    test = datasets.MNIST(data_root, train=False, download=True, transform=transforms.ToTensor())
+    indices = torch.randperm(len(source), generator=torch.Generator().manual_seed(seed)).tolist()
+    # Reserve validation before applying optional development limits. Test data never selects weights.
+    validation = Subset(source, indices[:5000])
+    train_indices = indices[5000:]
     if train_samples:
-        indices = torch.randperm(len(train), generator=generator)[:train_samples].tolist()
-        train = Subset(train, indices)
+        train_indices = train_indices[:train_samples]
+    train = Subset(source, train_indices)
     if test_samples:
-        indices = torch.randperm(len(test), generator=generator)[:test_samples].tolist()
-        test = Subset(test, indices)
+        test = Subset(test, list(range(min(test_samples, len(test)))))
     return (
-        DataLoader(train, batch_size=batch_size, shuffle=True, generator=generator),
+        DataLoader(train, batch_size=batch_size, shuffle=True,
+                   generator=torch.Generator().manual_seed(seed)),
+        DataLoader(validation, batch_size=batch_size),
         DataLoader(test, batch_size=batch_size),
     )
 
 
-def forward_sequence(model, sequence):
-    # Patches from one image share memory. The next batch contains new images.
+def forward_sequence(model, images, order, reset_each_step=False):
     model.reset_states()
-    for patch in sequence:
-        logits = model(patch)
-    return logits
+    for frame in pixel_frames(images, order):
+        if reset_each_step:
+            model.reset_states()
+        model(frame)
+    # The classifier cannot access the original image, only the retained membrane.
+    return model.classify()
 
 
-def train_batch(model, images, labels, optimizer):
-    """Update weights once, using the final output of each image sequence."""
-    model.train()
-    optimizer.zero_grad(set_to_none=True)
-    sequence = images_to_patch_sequence(images)
-    logits = forward_sequence(model, sequence)
-    loss = F.cross_entropy(logits, labels)
-    loss.backward()
-    optimizer.step()
-    return loss.detach(), logits.detach()
-
-
-def run_epoch(model, dataloader, device, optimizer=None):
+def run_epoch(model, dataloader, device, order, optimizer=None, description="Training"):
     training = optimizer is not None
     model.train(training)
-    total_loss = total_correct = total_count = 0
-    for images, labels in dataloader:
-        images, labels = images.to(device), labels.to(device)
-        if training:
-            loss, logits = train_batch(model, images, labels, optimizer)
-        else:
-            with torch.no_grad():
-                sequence = images_to_patch_sequence(images)
-                logits = forward_sequence(model, sequence)
-                loss = F.cross_entropy(logits, labels)
-        total_loss += loss.item() * labels.numel()
-        total_correct += (logits.argmax(-1) == labels).sum().item()
-        total_count += labels.numel()
+    loss_sum = correct = entropy_sum = count = 0
+    batches = tqdm(dataloader, desc=description, unit="batch") if training else dataloader
+    with torch.set_grad_enabled(training):
+        for images, labels in batches:
+            images, labels = images.to(device), labels.to(device)
+            if training:
+                optimizer.zero_grad(set_to_none=True)
+            logits = forward_sequence(model, images, order)
+            loss = F.cross_entropy(logits, labels)
+            if training:
+                loss.backward()
+                nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+                optimizer.step()
+            probabilities = logits.detach().softmax(-1)
+            loss_sum += loss.item() * len(labels)
+            correct += (logits.argmax(-1) == labels).sum().item()
+            entropy_sum += -(probabilities * probabilities.clamp_min(1e-12).log2()).sum().item()
+            count += len(labels)
+            if training:
+                batches.set_postfix(loss=f"{loss_sum/count:.3f}", acc=f"{correct/count:.1%}",
+                                    H=f"{entropy_sum/count:.2f}b", beta=f"{model.memory.beta.item():.6f}",
+                                    refresh=False)
     model.reset_states()
-    return total_loss / total_count, total_correct / total_count
+    return {"loss": loss_sum/count, "accuracy": correct/count, "entropy": entropy_sum/count}
 
 
-def record_neuron_response(inputs, beta):
-    """Record a fixed LIB neuron's membrane and firing after each input."""
-    neuron = tt.snn.LIB(1, beta=beta, threshold=1.0, learn_beta=False, learn_threshold=False)
-    membrane, spikes = [], []
-    with torch.no_grad():
-        for value in inputs:
-            output = neuron(value.reshape(1, 1))
-            membrane.append(neuron.mem.item())
-            spikes.append(output.item())
-    return torch.tensor(membrane), torch.tensor(spikes)
-
-
-def record_readout(model, image, device):
-    """Inspect all timestep scores without adding losses at earlier timesteps."""
-    sequence = images_to_patch_sequence(image.unsqueeze(0).to(device))
-    model.eval()
-    model.reset_states()
-    scores = []
-    with torch.no_grad():
-        for patch in sequence:
-            scores.append(model(patch)[0].cpu())
-    model.reset_states()
-    return torch.stack(scores)
-
-
-def plot_patch_sequence(image):
-    patches = images_to_patch_sequence(image.unsqueeze(0))[:, 0]
-    fig = plt.figure(figsize=(10, 5), layout="constrained")
-    grid = fig.add_gridspec(1, 2, width_ratios=[1, 1.5])
-    original = fig.add_subplot(grid[0])
-    original.imshow(image[0], cmap="gray", vmin=0, vmax=1)
-    for boundary in range(4, 28, 4):
-        original.axhline(boundary - 0.5, color="#f59e0b", linewidth=0.7)
-        original.axvline(boundary - 0.5, color="#f59e0b", linewidth=0.7)
-    original.set_title("One image, divided into 4 × 4 patches")
-    original.axis("off")
-    patch_grid = grid[1].subgridspec(7, 7, wspace=0.15, hspace=0.4)
-    for index, patch in enumerate(patches):
-        axis = fig.add_subplot(patch_grid[index // 7, index % 7])
-        axis.imshow(patch.reshape(4, 4), cmap="gray", vmin=0, vmax=1)
-        axis.set_title(str(index + 1), fontsize=8, pad=1)
-        axis.axis("off")
-    fig.suptitle("Patch order: left to right, then the next row")
-    return fig
-
-
-def plot_neuron_response():
-    inputs = torch.cat([torch.zeros(5), torch.full((20,), 0.35), torch.zeros(15)])
-    steps = torch.arange(1, len(inputs) + 1)
-    fig, axes = plt.subplots(3, 1, figsize=(9, 6), sharex=True, layout="constrained")
-    axes[0].step(steps, inputs, where="mid", color="#374151")
-    axes[0].set_ylabel("Input")
-    for index, beta in enumerate((0.5, 0.8, 0.95)):
-        membrane, spikes = record_neuron_response(inputs, beta)
-        line, = axes[1].plot(steps, membrane, label=f"decay = {beta}")
-        firing_steps = steps[spikes.bool()]
-        axes[2].scatter(firing_steps, torch.full_like(firing_steps, index),
-                        marker="|", s=120, color=line.get_color())
-    axes[1].axhline(1.0, color="#374151", linestyle="--", label="threshold")
-    axes[1].set_ylabel("Membrane")
-    axes[1].legend(loc="upper right", ncol=2, fontsize=8)
-    axes[2].set_yticks([0, 1, 2], ["0.5", "0.8", "0.95"])
-    axes[2].set_ylabel("Decay\n(firing events)")
-    axes[2].set_xlabel("Timestep")
-    axes[2].set_ylim(-0.5, 2.5)
-    fig.suptitle("The same input, three membrane decays")
-    return fig
-
-
-def plot_firing_function():
-    distance = torch.linspace(-1.5, 1.5, 301)
-    hard = tt.snn.spike_fn.deterministic(distance)
-    smooth = tt.snn.spike_fn.smooth(distance)
-    derivative = 4 * smooth * (1 - smooth)
-    fig, axes = plt.subplots(1, 2, figsize=(10, 3.5), layout="constrained")
-    axes[0].plot(distance, hard, label="Forward output")
-    axes[0].plot(distance, smooth, linestyle="--", label="Smooth function")
-    axes[0].set_ylabel("Firing output")
-    axes[0].legend()
-    axes[1].plot(distance, derivative, color="#b45309")
-    axes[1].set_ylabel("Derivative used in backward pass")
-    for axis in axes:
-        axis.set_xlabel("Membrane minus threshold")
-        axis.axvline(0, color="#374151", linewidth=0.5)
-        axis.grid(alpha=0.2)
-    fig.suptitle("Hard forward output; smooth backward derivative")
-    return fig
-
-
-def plot_history(history):
-    epochs = range(1, len(history["train_loss"]) + 1)
-    fig, axes = plt.subplots(1, 2, figsize=(10, 4), layout="constrained")
-    axes[0].plot(epochs, history["train_loss"], label="Training")
-    axes[0].plot([0, *epochs], history["test_loss"], label="Test")
-    axes[0].set_ylabel("Mean cross-entropy loss")
-    axes[1].plot(epochs, [100 * value for value in history["train_accuracy"]], label="Training")
-    axes[1].plot([0, *epochs], [100 * value for value in history["test_accuracy"]], label="Test")
-    axes[1].set_ylabel("Correct predictions (%)")
-    axes[1].set_ylim(0, 100)
-    for axis in axes:
-        axis.set_xlabel("Epoch (0 = before training)")
-        axis.legend()
-        axis.grid(alpha=0.2)
-    fig.suptitle("Learning from 49-patch image sequences")
-    return fig
-
-
-def plot_predictions(model, images, labels, device):
+def show_predictions(model, images, labels, device, order):
     model.eval()
     with torch.no_grad():
-        logits = forward_sequence(model, images_to_patch_sequence(images.to(device)))
-    predicted = logits.argmax(-1).cpu()
+        probabilities = forward_sequence(model, images.to(device), order).softmax(-1).cpu()
+        error = F.mse_loss(model.memory.mem.movedim(-1, 1).cpu(), images).item()
     model.reset_states()
-    # Include errors so the figure shows what this short run has not learned.
-    correct = (predicted == labels).nonzero().flatten()[:8]
-    incorrect = (predicted != labels).nonzero().flatten()[:8]
-    selected = torch.cat([correct, incorrect]).tolist()
-    fig, axes = plt.subplots(4, 4, figsize=(8, 8), layout="constrained")
-    for axis in axes.flat:
-        axis.axis("off")
-    for axis, index in zip(axes.flat, selected):
-        axis.imshow(images[index, 0], cmap="gray", vmin=0, vmax=1)
-        color = "#166534" if predicted[index] == labels[index] else "#b91c1c"
-        axis.set_title(f"Label {labels[index].item()} / predicted {predicted[index].item()}",
-                       color=color, fontsize=9)
-    fig.suptitle("Test examples: correct predictions and errors")
-    return fig
+    examples = [f"{label.item()} -> {row.argmax().item()} ({row.max().item():.0%})"
+                for label, row in zip(labels, probabilities)]
+    print("Validation digits: " + "; ".join(examples))
+    print(f"Memory beta={model.memory.beta.item():.6f}; retained-image MSE={error:.5f}")
+    return probabilities
 
 
-def plot_readout(model, image, label, device):
-    probabilities = record_readout(model, image, device).softmax(-1)
-    fig, axes = plt.subplots(1, 2, figsize=(10, 4), width_ratios=[1, 3], layout="constrained")
-    axes[0].imshow(image[0], cmap="gray", vmin=0, vmax=1)
-    axes[0].set_title(f"Label {label.item()}")
-    axes[0].axis("off")
-    for digit in range(10):
-        axes[1].plot(range(1, 50), probabilities[:, digit], label=str(digit),
-                     linewidth=2 if digit == label.item() else 1,
-                     alpha=1 if digit == label.item() else 0.5)
-    axes[1].set_xlabel("Patch timestep")
-    axes[1].set_ylabel("Probability from readout scores")
-    axes[1].set_ylim(0, 1)
-    axes[1].legend(title="Digit", ncol=5, fontsize=8)
-    axes[1].axvline(49, color="#374151", linestyle="--", linewidth=0.8)
-    fig.suptitle("Readout during the sequence; prediction uses timestep 49")
-    return fig
+def check_continuation(model, images, order, checkpoint, device):
+    model.eval()
+    model.reset_states()
+    cursor = len(order) // 2
+    frames = pixel_frames(images, order)
+    with torch.no_grad():
+        for _ in range(cursor):
+            model(next(frames))
+        torch.save({"states": model.save_states(), "images": images.cpu(),
+                    "order": order, "cursor": cursor}, checkpoint.parent / "states.pt")
+        for frame in frames:
+            model(frame)
+        expected = model.classify()
+        weights = torch.load(checkpoint, map_location=device, weights_only=True)
+        saved = torch.load(checkpoint.parent / "states.pt", map_location=device, weights_only=True)
+        restored = PixelMemoryClassifier().to(device).eval()
+        restored.load_state_dict(weights["weights"])
+        restored.load_states(saved["states"])
+        for frame in pixel_frames(saved["images"], saved["order"][saved["cursor"]:]):
+            restored(frame)
+        torch.testing.assert_close(restored.classify(), expected)
+    model.reset_states()
 
 
 def parse_args():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
     parser.add_argument("--data-root", type=Path, default=DATA_ROOT)
-    parser.add_argument("--epochs", type=int, default=10)
-    parser.add_argument("--batch-size", type=int, default=64)
-    parser.add_argument("--train-samples", type=int, default=4096, help="0 uses the full training set")
-    parser.add_argument("--test-samples", type=int, default=1024, help="0 uses the full test set")
+    parser.add_argument("--epochs", type=int, default=8)
+    parser.add_argument("--batch-size", type=int, default=256)
+    parser.add_argument("--beta", type=float, default=0.99)
     parser.add_argument("--learning-rate", type=float, default=1e-3)
+    parser.add_argument("--memory-learning-rate", type=float, default=1e-2)
+    parser.add_argument("--train-samples", type=int, default=0)
+    parser.add_argument("--test-samples", type=int, default=0)
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--threads", type=int, default=2)
-    parser.add_argument("--output-dir", type=Path, default=EXAMPLE_ROOT / "figures")
-    parser.add_argument("--no-plots", action="store_true", help="Skip figures; still save training history")
-    parser.add_argument("--show-plots", action="store_true", help="Also open the figures in a graphical window")
+    parser.add_argument("--checkpoint", type=Path, default=EXAMPLE_ROOT / "checkpoints" / "model.pt")
     args = parser.parse_args()
-    if min(args.epochs, args.batch_size, args.threads) <= 0 or args.learning_rate <= 0:
-        parser.error("epochs, batch size, threads and learning rate must be positive")
-    if min(args.train_samples, args.test_samples) < 0:
-        parser.error("sample limits must be nonnegative")
-    if args.no_plots and args.show_plots:
-        parser.error("choose either --no-plots or --show-plots")
+    if min(args.epochs, args.batch_size, args.threads) < 1 or not 0 < args.beta < 1:
+        parser.error("counts must be positive and beta must be between zero and one")
+    if min(args.train_samples, args.test_samples) < 0 or min(args.learning_rate, args.memory_learning_rate) <= 0:
+        parser.error("sample limits must be nonnegative and learning rates positive")
     return args
 
 
 def main():
     args = parse_args()
-    plt.style.use("default")
     torch.manual_seed(args.seed)
     torch.set_num_threads(args.threads)
-    train, test = get_dataloaders(
-        args.data_root, args.batch_size, args.train_samples, args.test_samples, args.seed,
-    )
-    model = PatchSNN().to(args.device)
-    optimizer = torch.optim.AdamW(model.parameters(), lr=args.learning_rate)
-    print(f"Sequential MNIST: {len(train.dataset)} train / {len(test.dataset)} test; {args.device}")
-    baseline_loss, baseline_accuracy = run_epoch(model, test, args.device)
-    print(f"Before training: test loss={baseline_loss:.4f}, accuracy={baseline_accuracy:.1%}")
-    history = {"train_loss": [], "train_accuracy": [],
-               "test_loss": [baseline_loss], "test_accuracy": [baseline_accuracy]}
-    started = perf_counter()
+    train, validation, test = get_dataloaders(args.data_root, args.batch_size,
+                                            args.train_samples, args.test_samples, args.seed)
+    order = torch.randperm(784, generator=torch.Generator().manual_seed(args.seed)).tolist()
+    model = PixelMemoryClassifier(args.beta).to(args.device)
+    # Weight decay on the raw decay would pull retention towards 0.5.
+    optimizer = torch.optim.AdamW([
+        {"params": model.readout.parameters(), "lr": args.learning_rate, "weight_decay": 1e-4},
+        {"params": model.memory.parameters(), "lr": args.memory_learning_rate, "weight_decay": 0},
+    ])
+    scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, args.epochs)
+    preview_images, preview_labels = next(iter(validation))
+    preview_images, preview_labels = preview_images[:6], preview_labels[:6]
+    history, best_loss = [], float("inf")
+    args.checkpoint.parent.mkdir(parents=True, exist_ok=True)
     for epoch in range(1, args.epochs + 1):
-        train_loss, train_accuracy = run_epoch(model, train, args.device, optimizer)
-        test_loss, test_accuracy = run_epoch(model, test, args.device)
-        history["train_loss"].append(train_loss)
-        history["train_accuracy"].append(train_accuracy)
-        history["test_loss"].append(test_loss)
-        history["test_accuracy"].append(test_accuracy)
-        print(f"Epoch {epoch}: train loss={train_loss:.4f}, accuracy={train_accuracy:.1%}; "
-              f"test loss={test_loss:.4f}, accuracy={test_accuracy:.1%}")
-    elapsed = perf_counter() - started
-    print(f"Training and evaluation: {elapsed:.1f}s (download and figures excluded)")
-    args.output_dir.mkdir(parents=True, exist_ok=True)
-    result = {"history": history, "training_seconds": elapsed,
-              "train_samples": len(train.dataset), "test_samples": len(test.dataset),
-              "settings": {key: str(value) if isinstance(value, Path) else value
-                           for key, value in vars(args).items()}}
-    (args.output_dir / "history.json").write_text(json.dumps(result, indent=2) + "\n")
-    checkpoint = EXAMPLE_ROOT / "checkpoints" / "model.pt"
-    checkpoint.parent.mkdir(parents=True, exist_ok=True)
-    torch.save({"weights": model.state_dict(), "optimizer": optimizer.state_dict(),
-                "completed_epochs": args.epochs}, checkpoint)
-    print(f"Saved model: {checkpoint}")
-    if not args.no_plots:
-        images, labels = next(iter(test))
-        figures = {
-            "patches": plot_patch_sequence(images[0]),
-            "neuron": plot_neuron_response(),
-            "firing": plot_firing_function(),
-            "learning": plot_history(history),
-            "predictions": plot_predictions(model, images, labels, args.device),
-            "readout": plot_readout(model, images[0], labels[0], args.device),
-        }
-        for name, figure in figures.items():
-            figure.savefig(args.output_dir / f"{name}.png", dpi=150)
-        if args.show_plots:
-            plt.show()
-        for figure in figures.values():
-            plt.close(figure)
-    print(f"Results saved in {args.output_dir}")
+        training = run_epoch(model, train, args.device, order, optimizer, f"Epoch {epoch}/{args.epochs}")
+        held_out = run_epoch(model, validation, args.device, order)
+        scheduler.step()
+        history.append({"train": training, "validation": held_out, "beta": model.memory.beta.item()})
+        print(f"Validation: loss={held_out['loss']:.4f}, accuracy={held_out['accuracy']:.2%}, H={held_out['entropy']:.3f} bits")
+        show_predictions(model, preview_images, preview_labels, args.device, order)
+        if held_out["loss"] < best_loss:
+            best_loss = held_out["loss"]
+            torch.save({"weights": deepcopy(model.state_dict()), "optimizer": optimizer.state_dict(),
+                        "epoch": epoch, "order": order, "history": history}, args.checkpoint)
+    best = torch.load(args.checkpoint, map_location=args.device, weights_only=True)
+    model.load_state_dict(best["weights"])
+    final = run_epoch(model, test, args.device, order)
+    print(f"Selected epoch {best['epoch']}: test accuracy={final['accuracy']:.2%}, loss={final['loss']:.4f}")
+    check_continuation(model, preview_images[:2].to(args.device), order, args.checkpoint, args.device)
+    print(f"Weights: {args.checkpoint}; unfinished image: {args.checkpoint.parent / 'states.pt'}")
 
 
 if __name__ == "__main__":

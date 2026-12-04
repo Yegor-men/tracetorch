@@ -34,10 +34,10 @@ also offers ``EMA`` variants for an averaged membrane update.
    * - Scaled signed firing
      - ``LITS``, ``DLITS``, ``SLITS``, ``RLITS``, ``DSLITS``, ``DRLITS``, ``SRLITS``, ``DSRLITS``
 
-In the patch-MNIST tutorial, LIB hidden layers turn accumulated image information
-into firing events, while the final LI retains continuous class scores. The
-custom-neuron tutorial changes the synaptic histories while keeping the same
-membrane and readout ideas, which shows how these choices can be composed.
+The MNIST tutorial uses LI to accumulate a sparse image before a CNN reads
+the retained membrane. SHD instead uses heterogeneous synaptic firing neurons
+and recurrent projections to form auditory features. The custom-neuron tutorial
+extends that auditory task with several histories per feature.
 
 Features and parameter constraints
 ----------------------------------

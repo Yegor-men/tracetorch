@@ -1,0 +1,98 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  tests:
+    name: Tests (${{ matrix.os }}, Python ${{ matrix.python }}, ${{ matrix.torch }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            python: '3.9'
+            torch: torch==2.0.0
+          - os: ubuntu-latest
+            python: '3.12'
+            torch: torch
+          - os: ubuntu-latest
+            python: '3.14'
+            torch: torch
+          - os: windows-latest
+            python: '3.14'
+            torch: torch
+          - os: macos-latest
+            python: '3.14'
+            torch: torch
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ matrix.python }}
+          cache: pip
+          cache-dependency-path: pyproject.toml
+      - name: Install CPU PyTorch
+        env:
+          TORCH_REQUIREMENT: ${{ matrix.torch }}
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install "$TORCH_REQUIREMENT" --index-url https://download.pytorch.org/whl/cpu
+      - name: Install traceTorch and test dependencies
+        run: python -m pip install '.[test]'
+      - name: Run library tests
+        run: python -m pytest -q
+
+  packages:
+    name: Package installation
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.14'
+          cache: pip
+          cache-dependency-path: pyproject.toml
+      - name: Install build and test dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install torch --index-url https://download.pytorch.org/whl/cpu
+          python -m pip install build twine 'pytest>=7'
+      - name: Build source archive and wheel
+        run: python -m build
+      - name: Check package metadata
+        run: python -m twine check dist/*
+      - name: Install wheel
+        run: python -m pip install dist/*.whl
+      - name: Test installed wheel and run quickstart
+        run: |
+          check_dir="$RUNNER_TEMP/installed-package"
+          mkdir -p "$check_dir"
+          cp -R tests "$check_dir/tests"
+          cp examples/quickstart/main.py "$check_dir/quickstart.py"
+          cd "$check_dir"
+          python -m pytest -q tests
+          python quickstart.py
+      - name: Test source archive
+        run: |
+          source_dir="$RUNNER_TEMP/source-package"
+          mkdir -p "$source_dir"
+          tar -xzf dist/*.tar.gz --directory "$source_dir" --strip-components=1
+          cd "$source_dir"
+          python -m pytest -q
