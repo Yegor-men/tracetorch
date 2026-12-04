@@ -9,8 +9,8 @@ python -m pytest
 
 Run these tests locally before pushing. The CI workflow also runs them for every
 push and pull request, and can be started manually from GitHub's Actions tab.
-It uses Python 3.9 with PyTorch 2.0 on Linux, Python 3.12 and 3.14 with the latest
-compatible CPU PyTorch on Linux, and Python 3.14 on Windows and macOS.
+It uses Python 3.9 with PyTorch 2.0 on Ubuntu 24.04, Python 3.12 and 3.14 with
+the latest compatible CPU PyTorch on Linux, and Python 3.14 on Windows and macOS.
 
 A separate CI job builds the source archive and wheel, checks their package
 metadata, runs the tests against the installed wheel outside the checkout, runs
