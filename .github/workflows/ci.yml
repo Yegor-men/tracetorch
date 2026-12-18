@@ -81,15 +81,34 @@ jobs:
         run: python -m twine check dist/*
       - name: Install wheel
         run: python -m pip install dist/*.whl
-      - name: Test installed wheel and run quickstart
+      - name: Check distribution, citation and Git tag versions
+        run: |
+          python - <<'PY'
+          import os
+          from importlib.metadata import version
+          from pathlib import Path
+
+          package = version("tracetorch")
+          citation = Path("CITATION.cff").read_text(encoding="utf-8").splitlines()
+          if f"version: {package}" not in citation:
+              raise SystemExit(f"CITATION.cff must match {package}")
+          if os.environ["GITHUB_REF_TYPE"] == "tag":
+              tag = os.environ["GITHUB_REF_NAME"]
+              if tag.removeprefix("v") != package:
+                  raise SystemExit(f"Tag {tag} does not match the installed distribution {package}")
+          PY
+      - name: Test installed wheel and run download-free examples
         run: |
           check_dir="$RUNNER_TEMP/installed-package"
           mkdir -p "$check_dir"
           cp -R tests "$check_dir/tests"
           cp examples/quickstart/main.py "$check_dir/quickstart.py"
+          cp examples/recurrent_cells/main.py "$check_dir/recurrent_cells.py"
           cd "$check_dir"
+          python -c "import tracetorch as tt, importlib.metadata as md; assert tt.__version__ == md.version('tracetorch')"
           python -m pytest -q tests
           python quickstart.py
+          python recurrent_cells.py
       - name: Test source archive
         run: |
           source_dir="$RUNNER_TEMP/source-package"
@@ -97,3 +116,57 @@ jobs:
           tar -xzf dist/*.tar.gz --directory "$source_dir" --strip-components=1
           cd "$source_dir"
           python -m pytest -q
+      - name: Preserve the verified distributions
+        if: github.ref_type == 'tag'
+        uses: actions/upload-artifact@v4
+        with:
+          name: distributions-${{ github.sha }}
+          path: |
+            dist/*.whl
+            dist/*.tar.gz
+          if-no-files-found: error
+
+  documentation:
+    name: Documentation
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.13'
+          cache: pip
+          cache-dependency-path: docs/requirements.txt
+      - run: python -m pip install -r docs/requirements.txt
+      - name: Check saved tutorial outputs without running training
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+
+          import nbformat
+
+          for path in Path("examples").glob("*/tutorial.ipynb"):
+              notebook = nbformat.read(path, as_version=4)
+              nbformat.validate(notebook)
+              has_figure = False
+              for index, cell in enumerate(notebook.cells, 1):
+                  if cell.cell_type != "code" or not cell.source.strip():
+                      continue
+                  if cell.execution_count is None:
+                      raise SystemExit(f"{path}, cell {index} has not been run")
+                  for output in cell.outputs:
+                      if output.output_type == "error" or output.get("name") == "stderr":
+                          raise SystemExit(f"Review saved error or warning in {path}, cell {index}")
+                      if any(mime.startswith("image/") for mime in output.get("data", {})):
+                          has_figure = True
+              if not has_figure:
+                  raise SystemExit(f"{path} has no saved figures. Run and save the tutorial before publishing.")
+          PY
+      - run: python -m sphinx -W --keep-going -b html docs/source docs/build/html
+      - name: Save the documentation for this revision
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: actions/upload-artifact@v4
+        with:
+          name: documentation-${{ github.sha }}
+          path: docs/build/html/
+          if-no-files-found: error

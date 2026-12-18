@@ -67,8 +67,8 @@ def test_tensor_halflife_to_decay_preserves_autograd(device):
 
 
 @pytest.mark.parametrize("inverse,activation,values", [
-    (tt.inverse_fn.sigmoid, torch.sigmoid, [0.01, 0.25, 0.5, 0.9, 0.99]),
-    (tt.inverse_fn.softplus, nn.functional.softplus, [0.01, 0.5, 1.0, 10.0]),
+    (tt.transforms.unit_interval.inverse, torch.sigmoid, [0.01, 0.25, 0.5, 0.9, 0.99]),
+    (tt.transforms.positive.inverse, nn.functional.softplus, [0.01, 0.5, 1.0, 10.0]),
 ])
 def test_initialization_transform_round_trip(inverse, activation, values):
     values = torch.tensor(values, dtype=torch.float64)
@@ -76,12 +76,12 @@ def test_initialization_transform_round_trip(inverse, activation, values):
 
 
 @pytest.mark.parametrize("inverse,value", [
-    (tt.inverse_fn.sigmoid, 0.0), (tt.inverse_fn.sigmoid, 1.0),
-    (tt.inverse_fn.sigmoid, -0.1), (tt.inverse_fn.sigmoid, 1.1),
-    (tt.inverse_fn.softplus, 0.0), (tt.inverse_fn.softplus, -1.0),
+    (tt.transforms.unit_interval.inverse, 0.0), (tt.transforms.unit_interval.inverse, 1.0),
+    (tt.transforms.unit_interval.inverse, -0.1), (tt.transforms.unit_interval.inverse, 1.1),
+    (tt.transforms.positive.inverse, 0.0), (tt.transforms.positive.inverse, -1.0),
 ])
 def test_initialization_transform_rejects_values_outside_domain(inverse, value):
-    with pytest.raises(AssertionError):
+    with pytest.raises(ValueError):
         inverse(torch.tensor(value))
 
 
@@ -92,3 +92,50 @@ def test_move_dim_round_trip_and_multiple_axes():
     torch.testing.assert_close(reverse(layout(x)), x)
     multi = tt.utils.MoveDim((0, 1), (1, 0))
     torch.testing.assert_close(multi(x), x.movedim((0, 1), (1, 0)))
+
+
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16, torch.float32, torch.float64])
+def test_large_positive_threshold_and_small_values_round_trip(dtype, device):
+    values = torch.tensor([1e-4, 0.1, 1., 20., 21., 100., 1000.], device=device, dtype=dtype)
+    neuron = tt.snn.LIF(len(values), threshold=values)
+    assert torch.isfinite(neuron.raw_threshold).all()
+    torch.testing.assert_close(neuron.threshold, values, rtol=8 * torch.finfo(dtype).eps, atol=0.)
+
+
+@pytest.mark.parametrize("value", [float("nan"), float("inf"), -float("inf")])
+@pytest.mark.parametrize("transform", [tt.transforms.positive, tt.transforms.unit_interval])
+def test_nonfinite_values_rejected_before_registration(value, transform):
+    layer = tt.Module()
+    with pytest.raises(ValueError):
+        layer.define_parameter("gain", torch.tensor(value), transform=transform)
+    assert not layer.state_dict()
+
+
+@pytest.mark.parametrize("transform", [tt.transforms.positive, tt.transforms.unit_interval])
+def test_transforms_reject_integer_inputs_instead_of_truncating(transform):
+    with pytest.raises(TypeError, match="floating-point"):
+        transform.inverse(torch.tensor(1))
+    with pytest.raises(TypeError, match="floating-point"):
+        transform(torch.tensor(1))
+
+
+@pytest.mark.parametrize("source", ["tau", "halflife", "horizon"])
+@pytest.mark.parametrize("value", [0.0, -1e-6, float("inf"), float("nan")])
+def test_invalid_duration_is_rejected_before_conversion(source, value):
+    for bad in (value, torch.tensor([2., value])):
+        with pytest.raises(ValueError, match=source):
+            tt.utils.convert_decay(bad, source, "decay")
+
+
+@pytest.mark.parametrize("value", [torch.tensor(1e-40), torch.nextafter(torch.tensor(1.), torch.tensor(0.))])
+def test_decay_initialization_cannot_round_to_a_saturated_endpoint(value):
+    # Different kernels can round differently. A representable result must
+    # stay inside the domain and retain its derivative.
+    try:
+        layer = tt.snn.LI(1, beta=value)
+    except ValueError as exc:
+        assert "endpoint" in str(exc) or "between" in str(exc)
+    else:
+        assert 0 < layer.beta.item() < 1
+        layer.beta.backward()
+        assert layer.raw_beta.grad.item() > 0

@@ -1,144 +1,139 @@
-Choosing from the built-in layers
-=================================
+Choosing and composing layers
+=============================
 
-Now that we've seen the state updates, we can connect them to the public layer
-names. The SNN families share a feature-wise interface, so we can choose their
-memory and firing behavior independently of the projections around them.
-The conventional RNN layers include their own feature projections and gates.
-
-SNN output families and histories
----------------------------------
-
-The end of an SNN name describes its output. ``LI`` returns the continuous
-membrane, ``LIB`` fires in one direction, ``LIT`` can fire in either direction,
-and ``LITS`` also scales those signed outputs. The firing families use hard
-deterministic events by default, but accept smooth or stochastic firing functions.
-
-The prefixes describe additional histories: ``S`` filters input through a
-synapse, ``R`` filters earlier output through a recurrent trace, and ``D``
-separates positive and negative histories. For example, ``SRLIB`` combines
-synaptic and recurrent histories with one-sided firing. The continuous family
-also offers ``EMA`` variants for an averaged membrane update.
+Start with the update you want to express. A memory variable can have any
+trailing shape. If an update needs several memories, give each one a name.
+If it needs several stages, combine modules and let each stage own its states.
 
 .. list-table::
    :header-rows: 1
 
-   * - Family
-     - Available layers
-   * - Continuous membrane
-     - ``LI``, ``DLI``, ``SLI``, ``DSLI``, ``LIEMA``, ``DLIEMA``, ``SLIEMA``, ``DSLIEMA``
-   * - One-sided firing
-     - ``LIB``, ``DLIB``, ``SLIB``, ``RLIB``, ``DSLIB``, ``DRLIB``, ``SRLIB``, ``DSRLIB``
-   * - Signed firing
-     - ``LIT``, ``DLIT``, ``SLIT``, ``RLIT``, ``DSLIT``, ``DRLIT``, ``SRLIT``, ``DSRLIT``
-   * - Scaled signed firing
-     - ``LITS``, ``DLITS``, ``SLITS``, ``RLITS``, ``DSLITS``, ``DRLITS``, ``SRLITS``, ``DSRLITS``
+   * - Operation per timestep
+     - Module
+     - Live memory
+   * - Accumulate with decay
+     - ``tt.snn.LI``
+     - ``mem``
+   * - Smooth a signal with unit steady-state gain
+     - ``tt.snn.EMA``
+     - ``mem``
+   * - Integrate and emit an event
+     - ``tt.snn.LIF``
+     - ``mem`` and ``event``
+   * - Filter before firing
+     - ``nn.Sequential(tt.snn.EMA(n), tt.snn.LIF(n))``
+     - ``0.mem``, ``1.mem`` and ``1.event``
+   * - Mix input and hidden features through a learned projection
+     - ``tt.rnn.RNN``
+     - ``h``
+   * - Use reset and update gates
+     - ``tt.rnn.GRU``
+     - ``h``
+   * - Gate a separate cell memory
+     - ``tt.rnn.LSTM``
+     - ``h`` and ``c``
 
-The MNIST tutorial uses LI to accumulate a sparse image before a CNN reads
-the retained membrane. SHD instead uses heterogeneous synaptic firing neurons
-and recurrent projections to form auditory features. The custom-neuron tutorial
-extends that auditory task with several histories per feature.
+Constrained weights
+-------------------
 
-Features and parameter constraints
-----------------------------------
+Suppose a custom cell needs one decay per feature. We can draw the values
+directly in the range we want, then specify how to keep them in that range
+during optimization.
 
-For built-in SNN layers, ``num_features`` is the size of the final input axis.
-``tt.snn.LIB(64)`` therefore accepts ``[..., 64]`` and gives each leading position
-its own states. A preceding ``nn.Linear`` can change the number of features or
-mix them; the neuron then applies its dynamics to those projected values.
+.. code-block:: python
 
-The decay names follow the history they control: ``alpha`` belongs to the
-synapse, ``beta`` to the membrane, and ``gamma`` to recurrent output memory.
-Their effective values stay in :math:`(0,1)` because the layer transforms
-unconstrained raw parameters:
+   class Filter(tt.Module):
+       def __init__(self, width):
+           super().__init__()
+           self.width = width
+           self.define_state("trace", (width,))
+           start = torch.empty(width).uniform_(0.8, 0.99)
+           self.define_parameter("decay", start, transform=tt.transforms.unit_interval)
+
+       def forward(self, x):
+           self.ensure_states(x, features=self.width)
+           self.trace = self.decay * self.trace + x
+           return self.trace.clone()
+
+Here ``start`` chooses the initialization. ``unit_interval`` applies the logit
+once to initialize ``raw_decay`` and the sigmoid whenever we read ``decay``.
+In real arithmetic :math:`d=\sigma(b)` lies in :math:`(0,1)`. Finite precision
+can round very large or small logits to an endpoint. For long horizons, choose
+a dtype that can resolve the desired difference from one.
+
+The built-in neurons accept a numeric decay or threshold with a rank of 0
+for a shared scalar or 1 for a per-feature vector. Passing a tensor sets its
+own shape. For example, ``tt.snn.LIF(16, beta=torch.linspace(0.8, 0.99, 16))``
+starts with a range of timescales. To train only the threshold, pass
+``learn_beta=False``. Change that choice with
+``set_parameter_learnable("beta", True)`` so it survives a cache cycle.
+
+For a controlled intervention use the same units as at initialization.
+
+.. code-block:: python
+
+   layer = tt.snn.LI(4)
+   layer.set_parameter_value("beta", torch.full((4,), 0.75))
+
+This operation checks the effective shape, converts to the existing dtype,
+inverts the transform and copies into the same raw parameter. If conversion
+would turn a nonzero value into zero or produce a nonfinite value, the edit
+fails without changing the weight. A successful edit clears the gradient and preserves
+the optimizer's running statistics. It also preserves any ongoing sequence.
+Start a fresh sequence to measure the new value from a common initial state.
+The effective attribute is read-only. Assigning a new tensor to it would
+disconnect the optimizer from the calculation.
+
+To undo an intervention exactly, reload the original ``state_dict()`` from
+a file or a deep copy. A shallow snapshot still shares storage with the
+weights. In addition, a transform can map several raw values to the same
+effective value. For example, adding a constant to every logit in a row
+leaves its softmax unchanged. The :doc:`../tutorials/custom_layer` notebook
+uses the saved logits to reproduce a recording after changing a mixture.
+
+Set trainability before calling ``compile_parameters()``. The first compilation
+records the actual PyTorch flag, including a freeze on a parent network.
+Use ``set_parameter_learnable`` to change what will be restored while cached.
+Decompile before editing weights or calling ``requires_grad_`` again. This
+cache only covers values declared with ``define_parameter``. It leaves ordinary
+PyTorch weights and learned initial states under PyTorch's control.
+
+Two distinct layers can share a parameter while keeping separate states.
+For example, after placing both layers on the intended device, assign
+``second.raw_beta = first.raw_beta`` before constructing the optimizer.
+Each layer caches its own transformation. The shared weight remains frozen
+until its last cache is removed. Setting learnability through either layer
+changes the shared decision. Loading weights through either alias invalidates
+all its caches. Recreate the tie when constructing a model for restoration.
+
+An input-dependent gate must be computed in ``forward``. Caching it as a
+parameter would freeze its response to new inputs. The
+:doc:`../tutorials/recurrent_cells` lesson constructs such a gate, while
+:doc:`../tutorials/custom_layer` gives a matrix of static parameters a custom
+softmax transformation.
+
+Conventional recurrent networks
+--------------------------------
+
+For the origins of these gated updates, see
+`Cho et al. <https://aclanthology.org/D14-1179/>`_ for the GRU and
+`Hochreiter and Schmidhuber <https://pubmed.ncbi.nlm.nih.gov/9377276/>`_
+for the LSTM. The :doc:`../tutorials/recurrent_cells` lesson implements a
+GRU directly and measures how moving the reset changes its output.
+
+The three recurrent wrappers delegate their projections and gate equations to
+`RNNCell <https://docs.pytorch.org/docs/stable/generated/torch.nn.RNNCell.html>`_,
+`GRUCell <https://docs.pytorch.org/docs/stable/generated/torch.nn.GRUCell.html>`_
+and `LSTMCell <https://docs.pytorch.org/docs/stable/generated/torch.nn.LSTMCell.html>`_.
+For example, the GRU applies its reset gate :math:`r_t` after the hidden
+projection. With update gate :math:`z_t` and candidate :math:`n_t`,
 
 .. math::
 
-   \beta=\sigma(b), \qquad
-   b_{initial}=\log\frac{\beta_{initial}}{1-\beta_{initial}}.
+   n_t &= \tanh(W_{in} x_t + b_{in} + r_t \odot (W_{hn} h_{t-1} + b_{hn})), \\
+   h_t &= (1-z_t)\odot n_t + z_t\odot h_{t-1}.
 
-The inverse transformation lets us request an effective initial value such as
-0.9, while the optimizer works on :math:`b`. Thresholds and output scales use
-softplus to stay positive:
-
-.. math::
-
-   \theta = \log(1+e^v).
-
-We access these effective values through names such as ``layer.beta`` and
-``layer.threshold``. Their raw tensors are registered PyTorch parameters, so
-ordinary optimizers and weight checkpoints already include them.
-
-A ``*_rank`` of 0 creates a shared scalar, while 1 creates one value per neuron.
-We can also provide a scalar tensor or a vector with ``num_features`` elements
-directly, in which case that tensor supplies the parameter shape. The generic
-``tt.Layer`` base supports other shapes too; ``tt.snn.Layer(num_features)`` adds
-the scalar/per-neuron conveniences used by built-in neurons.
-
-The ``learn_*`` arguments let us hold a parameter fixed. For example,
-``learn_beta=False`` keeps the selected membrane decay while other weights
-train. If we change that choice later, ``set_parameter_learnable("beta", True)``
-updates the intended setting, including across compilation and decompilation.
-
-Conventional recurrent layers
------------------------------
-
-``tt.rnn.SimpleRNN``, ``GRU`` and ``LSTM`` have the same one-timestep state
-interface, but learn projections that mix the input and previous hidden features
-inside the recurrent layer. Their constructors take ``in_features`` and
-``out_features``, and the output size also sets the hidden feature count.
-
-For a SimpleRNN, concatenating the previous hidden vector :math:`h_{t-1}`
-with the input gives the update
-
-.. math::
-
-   h_t=\tanh(W[h_{t-1},x_t]+b).
-
-The brackets mean concatenation along the feature axis. Unlike a fixed LI decay,
-this update mixes hidden features and applies a nonlinear function at every step.
-
-A GRU adds reset and update gates, whose values depend on both the input and
-the previous state. In traceTorch's convention:
-
-.. math::
-
-   [r_t,z_t] &= \sigma(W_g[h_{t-1},x_t]+b_g), \\
-   \tilde h_t &= \tanh(W_c[r_t\odot h_{t-1},x_t]+b_c), \\
-   h_t &= (1-z_t)\odot h_{t-1}+z_t\odot\tilde h_t.
-
-Here :math:`\sigma` is sigmoid, and :math:`\odot` means element-wise
-multiplication. The matrices :math:`W_g`, :math:`W_c` and biases :math:`b_g`,
-:math:`b_c` are learned projections. The reset gate
-:math:`r_t` selects how much old state enters the candidate, while :math:`z_t`
-selects how much of that candidate replaces the old state. This gives the model
-input-dependent control over memory. These gated layers use the same state
-operations as the SNN layers, so they can be used with the same explicit sequence
-loops even though their internal updates differ.
-
-An LSTM keeps a cell state :math:`c_t` as well as its hidden output :math:`h_t`.
-Its learned input, forget and output gates :math:`i_t`, :math:`f_t`, :math:`o_t`
-control a candidate :math:`\tilde c_t` and the updates
-
-.. math::
-
-   c_t &= f_t\odot c_{t-1}+i_t\odot\tilde c_t, \\
-   h_t &= o_t\odot\tanh(c_t).
-
-Both cell and hidden state take part in the same model-level reset, detach and
-save operations. We don't need a separate training interface for each kind of
-recurrent memory.
-
-Extending the library
----------------------
-
-When the existing updates don't describe the states we need, ``tt.Layer`` lets
-us declare those states and their tensor shapes directly. We can then define
-transformed parameters and write one timestep of the update in ``forward``.
-The :doc:`../tutorials/custom_layer` tutorial does this with a matrix of synaptic
-histories, rather than assuming every state is a vector.
-
-The remaining helpers support these updates: ``tt.inverse_fn`` supplies inverse
-initialization transforms, ``tt.snn.spike_fn`` supplies firing functions, and
-``tt.utils`` provides decay conversion and explicit axis movement. The
-:doc:`../reference/index` gives their signatures when you need exact arguments.
+The matrices and biases belong to the PyTorch cell. The traceTorch wrapper
+owns the stream's hidden vector. To reuse a native cell's checkpoint, load it
+into ``layer.cell``. The wrapper folds any leading dimensions into one batch
+for that single call and restores them on return.

@@ -12,6 +12,7 @@ from torch import nn
 from torch.nn import functional as F
 from torch.utils.data import DataLoader
 from tqdm import tqdm
+import h5py
 import tonic
 
 import tracetorch as tt
@@ -24,58 +25,56 @@ def normalize_mixture(logits):
     return logits.softmax(-1)
 
 
-class MultiTraceLIB(tt.Layer):
+class MultiTraceLIF(tt.Module):
     """Mix independently shaped synaptic histories before delayed membrane reset."""
 
     def __init__(self, width, trace_decays=(0.2, 0.5, 0.8, 0.98)):
         super().__init__()
+        self.width = width
         self.define_state("syn", (width, len(trace_decays)))
         self.define_state("mem", (width,))
         self.define_state("prev_output", (width,))
         decays = torch.tensor(trace_decays).expand(width, -1).clone()
-        self.define_parameter("alpha", decays, initialization_fn=tt.inverse_fn.sigmoid,
-                              activation_fn=torch.sigmoid)
+        self.define_parameter("alpha", decays, transform=tt.transforms.unit_interval)
         self.define_parameter("mixture", torch.full_like(decays, 1/len(trace_decays)),
-                              initialization_fn=torch.log, activation_fn=normalize_mixture)
+                              learnable=len(trace_decays) > 1,
+                              transform=tt.transforms.Transform(normalize_mixture, torch.log))
         self.define_parameter("beta", 0.8 + 0.199 * torch.rand(width),
-                              initialization_fn=tt.inverse_fn.sigmoid, activation_fn=torch.sigmoid)
+                              transform=tt.transforms.unit_interval)
         self.define_parameter("threshold", torch.full((width,), 0.5),
-                              initialization_fn=tt.inverse_fn.softplus, activation_fn=F.softplus)
+                              transform=tt.transforms.positive)
 
     def forward(self, x):
-        self.zero_states(x)
+        self.ensure_states(x, features=self.width)
         self.syn = self.alpha * self.syn + (1-self.alpha) * x.unsqueeze(-1)
         current = (self.mixture * self.syn).sum(-1)
         self.mem = self.beta * (self.mem - self.threshold * self.prev_output) + current
         self.prev_output = tt.snn.spike_fn.smooth(self.mem - self.threshold)
-        return self.prev_output
+        return self.prev_output.clone()
 
 
-class RecurrentBlock(tt.Layer):
-    def __init__(self, width):
+class RecurrentBlock(tt.Module):
+    def __init__(self, width, histories):
         super().__init__()
-        self.define_state("previous", (width,))
         self.input = nn.Linear(width, width)
         self.feedback = nn.Linear(width, width, bias=False)
         nn.init.orthogonal_(self.feedback.weight, gain=0.1)
-        self.neuron = MultiTraceLIB(width)
+        self.neuron = MultiTraceLIF(width, (0.5,) if histories == 1 else (0.2, 0.5, 0.8, 0.98))
         self.output = nn.Linear(width, width)
         self.norm = nn.LayerNorm(width)
 
     def forward(self, x):
-        self.zero_states(x)
-        # Feedback mixes neurons across time; the cell's own reset remains feature-wise.
-        firing = self.neuron(self.input(x) + self.feedback(self.previous))
-        self.previous = firing
+        self.neuron.ensure_states(x, features=self.neuron.width)
+        firing = self.neuron(self.input(x) + self.feedback(self.neuron.prev_output))
         return self.norm(x + self.output(firing))
 
 
-class AudioModel(tt.Model):
-    def __init__(self, width=128):
+class AudioModel(tt.Module):
+    def __init__(self, width=128, histories=4):
         super().__init__()
         self.input = nn.Sequential(nn.Linear(140, width), nn.LayerNorm(width))
-        self.blocks = nn.Sequential(RecurrentBlock(width), nn.Dropout(0.2),
-                                    RecurrentBlock(width), nn.Dropout(0.2))
+        self.blocks = nn.Sequential(RecurrentBlock(width, histories), nn.Dropout(0.2),
+                                    RecurrentBlock(width, histories), nn.Dropout(0.2))
         self.accumulator = tt.snn.LI(width, beta=0.9 + 0.099 * torch.rand(width))
         self.readout = nn.Linear(width, 20)
 
@@ -85,11 +84,16 @@ class AudioModel(tt.Model):
         return self.readout(self.accumulator(features))
 
 
+def collate_recordings(batch):
+    # Expand compact integer counts only for the batch being processed.
+    events, labels = zip(*batch)
+    return torch.stack(events).float(), torch.tensor(labels)
+
+
 def get_dataloaders(data_root, batch_size, train_samples=0, test_samples=0, steps=50, seed=0,
                     validation_speaker=0):
-    transform = tonic.transforms.ToFrame(sensor_size=tonic.datasets.SHD.sensor_size, n_time_bins=steps)
-    source = tonic.datasets.SHD(data_root, train=True, transform=transform)
-    test_source = tonic.datasets.SHD(data_root, train=False, transform=transform)
+    source = tonic.datasets.SHD(data_root, train=True)
+    test_source = tonic.datasets.SHD(data_root, train=False)
     indices = torch.randperm(len(source), generator=torch.Generator().manual_seed(seed)).tolist()
     # Most test recordings come from unseen speakers. Hold out a complete training speaker
     # so checkpoint selection also measures generalization across voices.
@@ -105,20 +109,31 @@ def get_dataloaders(data_root, batch_size, train_samples=0, test_samples=0, step
         test_indices = test_indices[:test_samples]
 
     def frame(dataset, selected):
-        # Cache framed recordings to avoid reopening HDF5 and rebinning on every epoch.
+        # Bin seconds directly. Scaling the stored float16 times to microseconds
+        # before widening them can overflow and erase the temporal information.
         framed = []
-        for index in selected:
-            events, label = dataset[index]
-            framed.append((torch.as_tensor(events).flatten(1).float(), int(label)))
+        with h5py.File(Path(dataset.location_on_system) / dataset.data_filename, "r") as data:
+            times, units, labels = data["spikes/times"], data["spikes/units"], data["labels"]
+            for index in selected:
+                t = torch.as_tensor(times[index], dtype=torch.float64)
+                channels = torch.as_tensor(units[index], dtype=torch.long)
+                duration = t[-1] - t[0]
+                if not torch.isfinite(t).all() or duration <= 0:
+                    raise ValueError(f"Invalid spike times at recording {index}")
+                bins = ((t - t[0]) * steps / duration).long().clamp_max(steps - 1)
+                counts = torch.bincount(700 * bins + channels, minlength=steps * 700)
+                dtype = torch.uint8 if counts.max() <= 255 else torch.int32
+                framed.append((counts.view(steps, 700).to(dtype), int(labels[index])))
         return framed
 
     train = frame(source, train_indices)
     validation = frame(source, validation_indices)
     test = frame(test_source, test_indices)
     return (
-        DataLoader(train, batch_size=batch_size, shuffle=True, generator=torch.Generator().manual_seed(seed)),
-        DataLoader(validation, batch_size=batch_size),
-        DataLoader(test, batch_size=batch_size),
+        DataLoader(train, batch_size=batch_size, shuffle=True, collate_fn=collate_recordings,
+                   generator=torch.Generator().manual_seed(seed)),
+        DataLoader(validation, batch_size=batch_size, collate_fn=collate_recordings),
+        DataLoader(test, batch_size=batch_size, collate_fn=collate_recordings),
     )
 
 
@@ -205,7 +220,7 @@ def check_continuation(model, events, checkpoint, device):
         expected = torch.stack([model(frame) for frame in sequence[cursor:]])
         weights = torch.load(checkpoint, map_location=device, weights_only=True)
         saved = torch.load(checkpoint.parent / "states.pt", map_location=device, weights_only=True)
-        restored = AudioModel(weights["width"]).to(device).eval()
+        restored = AudioModel(weights["width"], weights["run"]["histories"]).to(device).eval()
         restored.load_state_dict(weights["weights"])
         restored.load_states(saved["states"])
         actual = torch.stack([restored(frame) for frame in saved["events"].transpose(0, 1)[saved["cursor"]:]])
@@ -219,6 +234,7 @@ def parse_args():
     parser.add_argument("--data-root", type=Path, default=DATA_ROOT)
     parser.add_argument("--epochs", type=int, default=100)
     parser.add_argument("--batch-size", type=int, default=128)
+    parser.add_argument("--histories", type=int, choices=(1, 4), default=4)
     parser.add_argument("--width", type=int, default=128)
     parser.add_argument("--steps", type=int, default=50)
     parser.add_argument("--validation-speaker", type=int, default=0)
@@ -245,12 +261,15 @@ def main():
     torch.set_num_threads(args.threads)
     train, validation, test = get_dataloaders(args.data_root, args.batch_size, args.train_samples,
         args.test_samples, args.steps, args.seed, args.validation_speaker)
-    model = AudioModel(args.width).to(args.device)
+    model = AudioModel(args.width, args.histories).to(args.device)
     ema_model = make_ema_model(model, args.ema_decay)
     optimizer = torch.optim.AdamW(model.parameters(), lr=args.learning_rate, weight_decay=1e-3)
     scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, args.epochs, eta_min=args.learning_rate/20)
     preview_events, preview_labels = next(iter(validation))
     preview_events, preview_labels = preview_events[:3], preview_labels[:3]
+    run = {key: str(value) if isinstance(value, Path) else value for key, value in vars(args).items()
+           if key not in ("checkpoint", "data_root", "corpus", "device", "threads")}
+    run.update(torch=str(torch.__version__), tracetorch=tt.__version__)
     history, best_loss = [], float("inf")
     args.checkpoint.parent.mkdir(parents=True, exist_ok=True)
     for epoch in range(1, args.epochs + 1):
@@ -273,7 +292,7 @@ def main():
         show_predictions(candidate, preview_events, preview_labels, args.device)
         if selected_loss < best_loss:
             best_loss = selected_loss
-            torch.save({"weights": deepcopy(candidate.state_dict()),
+            torch.save({"run": run, "weights": deepcopy(candidate.state_dict()),
                         "training_weights": deepcopy(model.state_dict()),
                         "optimizer": optimizer.state_dict(), "weight_source": weight_source, "ema_decay": args.ema_decay,
                         "epoch": epoch, "width": args.width, "steps": args.steps,

@@ -4,6 +4,7 @@ Run: python examples/alice_language_model/main.py --device cuda
 """
 
 import argparse
+import hashlib
 from copy import deepcopy
 import math
 from pathlib import Path
@@ -54,13 +55,35 @@ def make_streams(tokens, batch_size):
     return tokens[:steps * batch_size].view(batch_size, steps).T.contiguous()
 
 
-def make_neuron(width, kind="lib", spike="smooth"):
+class FeedbackLIF(tt.Module):
+    """Filter projected events in a separate, narrower memory space."""
+
+    def __init__(self, width, memory, firing):
+        super().__init__()
+        self.lif = tt.snn.LIF(width, beta=torch.rand(width), threshold=0.5, spike_fn=firing)
+        self.write = nn.Linear(width, memory, bias=False)
+        self.trace = tt.snn.EMA(memory, beta=0.9)
+        self.read = nn.Linear(memory, width, bias=False)
+
+    def forward(self, x):
+        self.lif.ensure_states(x, features=self.lif.num_features)
+        # Project the previous event inside this step's graph. A write after
+        # the prediction would lose its only gradient path at detach_states().
+        history = self.trace(self.write(self.lif.event))
+        return self.lif(x + self.read(history))
+
+
+def make_neuron(width, kind, spike):
     firing = getattr(tt.snn.spike_fn, spike)
-    if kind == "lib":
-        return tt.snn.LIB(width, beta=torch.rand(width), threshold=0.5, spike_fn=firing)
-    if kind == "slib":
-        return tt.snn.SLIB(width, alpha=torch.rand(width), beta=torch.rand(width),
-                           threshold=0.5, spike_fn=firing)
+    if kind == "feedback":
+        return FeedbackLIF(width, max(1, width // 2), firing)
+    if kind == "lif":
+        return tt.snn.LIF(width, beta=torch.rand(width), threshold=0.5, spike_fn=firing)
+    if kind == "filtered":
+        return nn.Sequential(
+            tt.snn.EMA(width, beta=torch.rand(width)),
+            tt.snn.LIF(width, beta=torch.rand(width), threshold=0.5, spike_fn=firing),
+        )
     raise ValueError(f"Unknown neuron: {kind}")
 
 
@@ -70,7 +93,7 @@ def feed_forward(width, dropout):
 
 
 class TemporalBlock(nn.Module):
-    def __init__(self, width, dropout=0.1, neuron="lib", spike="smooth"):
+    def __init__(self, width, dropout=0.1, neuron="feedback", spike="smooth"):
         super().__init__()
         self.lin1 = nn.Linear(width, width)
         self.neuron = make_neuron(width, neuron, spike)
@@ -86,8 +109,8 @@ class TemporalBlock(nn.Module):
         return self.ffn_norm(x + self.ffn(x))
 
 
-class ByteSNN(tt.Model):
-    def __init__(self, width=128, depth=3, dropout=0.1, neuron="lib", spike="smooth"):
+class ByteSNN(tt.Module):
+    def __init__(self, width=128, depth=3, dropout=0.1, neuron="feedback", spike="smooth"):
         super().__init__()
         self.embedding = nn.Embedding(256, width)
         self.embedding_norm = nn.LayerNorm(width)
@@ -199,7 +222,7 @@ def parse_args():
     parser.add_argument("--batch-size", type=int, default=64)
     parser.add_argument("--width", type=int, default=128)
     parser.add_argument("--depth", type=int, default=3)
-    parser.add_argument("--neuron", choices=("lib", "slib"), default="lib")
+    parser.add_argument("--neuron", choices=("lif", "filtered", "feedback"), default="feedback")
     parser.add_argument("--spike", choices=("smooth", "deterministic"), default="smooth")
     parser.add_argument("--dropout", type=float, default=0.1)
     parser.add_argument("--learning-rate", type=float, default=1e-3)
@@ -224,6 +247,7 @@ def main():
     torch.manual_seed(args.seed)
     torch.set_num_threads(args.threads)
     tokens = load_corpus(args.corpus, args.max_bytes)
+    corpus_hash = hashlib.sha256(bytes(tokens.tolist())).hexdigest()
     first, second = int(0.8*len(tokens)), int(0.9*len(tokens))
     train = make_streams(tokens[:first], args.batch_size).to(args.device)
     validation = make_streams(tokens[first:second], args.batch_size).to(args.device)
@@ -234,6 +258,10 @@ def main():
     optimizer = make_optimizer(model, args.learning_rate)
     scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, args.epochs,
                                                           eta_min=args.learning_rate/20)
+    run = {key: str(value) if isinstance(value, Path) else value for key, value in vars(args).items()
+           if key not in ("checkpoint", "data_root", "corpus", "device", "threads")}
+    run.update(torch=str(torch.__version__), tracetorch=tt.__version__)
+    run["corpus_sha256"] = corpus_hash
     history, best_loss = [], float("inf")
     args.checkpoint.parent.mkdir(parents=True, exist_ok=True)
     for epoch in range(1, args.epochs+1):
@@ -251,7 +279,7 @@ def main():
         print(generate(candidate, args.prompt, args.generate_bytes, args.device))
         if selected_loss < best_loss:
             best_loss = selected_loss
-            torch.save({"weights": deepcopy(candidate.state_dict()),
+            torch.save({"run": run, "weights": deepcopy(candidate.state_dict()),
                         "training_weights": deepcopy(model.state_dict()),
                         "optimizer": optimizer.state_dict(), "weight_source": weight_source, "ema_decay": args.ema_decay,
                         "epoch": epoch, "config": config, "history": history}, args.checkpoint)

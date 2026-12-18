@@ -10,14 +10,14 @@ from tracetorch import snn
 from tests._cases import SNN_CLASSES
 
 
-class MixedModel(tt.Model):
+class MixedModel(tt.Module):
     """Small differentiable SNN/RNN composition, with no dataset dependency."""
 
     def __init__(self):
         super().__init__()
         self.net = nn.Sequential(
             nn.Linear(3, 4),
-            tt.snn.LIB(4, beta=0.7, threshold=0.3, spike_fn=tt.snn.spike_fn.smooth),
+            tt.snn.LIF(4, beta=0.7, threshold=0.3, spike_fn=tt.snn.spike_fn.smooth),
             tt.rnn.GRU(4, 4),
             nn.Linear(4, 2),
         )
@@ -38,28 +38,6 @@ def _training_step(model, optimizer, output, target):
     return loss.detach()
 
 
-@pytest.mark.parametrize("layer_class", [tt.snn.LIT, tt.snn.LITS,
-                                       tt.snn.DSRLIT, tt.snn.DSRLITS])
-def test_ternary_state_checkpoint_preserves_both_event_branches(layer_class, device):
-    model, restored = tt.Model(), tt.Model()
-    model.neuron = layer_class(2, spike_fn=tt.snn.spike_fn.smooth).to(device)
-    restored.neuron = layer_class(2, spike_fn=tt.snn.spike_fn.smooth).to(device)
-    restored.load_state_dict(model.state_dict())
-    with torch.no_grad():
-        for x in (torch.tensor([0.2, -0.1], device=device),
-                  torch.tensor([-0.3, 0.4], device=device)):
-            model.neuron(x)
-        states = model.save_states()
-        assert "neuron.pos_prev_output" in states and "neuron.neg_prev_output" in states
-        assert "neuron.prev_output" not in states
-        restored.load_states(states)
-        x = torch.tensor([0.1, -0.2], device=device)
-        torch.testing.assert_close(model.neuron(x), restored.neuron(x))
-        for state_name in model.neuron._state_names:
-            torch.testing.assert_close(getattr(model.neuron, state_name),
-                                       getattr(restored.neuron, state_name))
-
-
 @pytest.mark.parametrize("online", [False, True], ids=["bptt", "online"])
 def test_mixed_model_trains_and_resets_between_variable_batches(device, online):
     model = MixedModel().to(device)
@@ -77,7 +55,7 @@ def test_mixed_model_trains_and_resets_between_variable_batches(device, online):
                 _training_step(model, optimizer, output, target)
                 model.detach_states()
                 assert not model.net[1].mem.requires_grad
-                assert not model.net[2].H.requires_grad
+                assert not model.net[2].h.requires_grad
             else:
                 losses.append(nn.functional.mse_loss(output, target))
         if not online:
@@ -88,13 +66,13 @@ def test_mixed_model_trains_and_resets_between_variable_batches(device, online):
                        for parameter in model.parameters())
             optimizer.step()
             optimizer.zero_grad(set_to_none=True)
-        assert model.net[1].mem.shape == model.net[2].H.shape == (batch_size, 4)
+        assert model.net[1].mem.shape == model.net[2].h.shape == (batch_size, 4)
         assert ((model.net[1].beta > 0) & (model.net[1].beta < 1)).all()
         assert (model.net[1].threshold > 0).all()
 
     changes = {name: not torch.equal(value, initial[name]) for name, value in model.named_parameters()}
     assert changes["net.1.raw_beta"] and changes["net.1.raw_threshold"]
-    assert changes["net.0.weight"] and changes["net.2.gate_layers.weight"]
+    assert changes["net.0.weight"] and changes["net.2.cell.weight_ih"]
 
 
 def test_checkpoint_resumes_inference_and_an_optimizer_step(tmp_path, device):
@@ -137,20 +115,21 @@ def test_channel_first_composition_keeps_states_feature_last():
     network = nn.Sequential(tt.utils.MoveDim(-3, -1), tt.rnn.GRU(4, 6),
                             tt.utils.MoveDim(-1, -3))
     assert network(torch.randn(2, 4, 3, 5)).shape == (2, 6, 3, 5)
-    assert network[1].H.shape == (2, 3, 5, 6)
+    assert network[1].h.shape == (2, 3, 5, 6)
 
 
-class CNNModel(tt.Model):
+class CNNModel(tt.Module):
     def __init__(self, c, n_labels):
         super().__init__()
         self.mlp = nn.Sequential(
             nn.Conv2d(c, 16, 3),
             tt.utils.MoveDim(-3, -1),
-            snn.LIB(16, 0.9, 1.0),
+            snn.LIF(16, 0.9, 1.0),
             tt.utils.MoveDim(-1, -3),
             nn.Flatten(),
             nn.Linear(16 * 8 * 8, 16),  # hardcoded for 10x10 input (10-3+1=8)
-            snn.RLIB(16, 0.9, 0.9, 1.0),
+            snn.EMA(16),
+            snn.LIF(16),
             nn.Linear(16, n_labels),
             snn.LI(n_labels, 0.9),
         )
@@ -225,7 +204,7 @@ def test_all_snn_compiled_trajectories_match_dynamic_parameters(layer_class, sha
     inputs = [torch.randn(shape) for _ in range(3)]
     baseline = [layer(x) for x in inputs]
     assert all(output.shape == shape for output in baseline)
-    assert all(getattr(layer, name).shape == shape for name in layer._state_names)
+    assert all(state.shape == shape for state in layer.save_states().values())
     raw_parameters = list(layer.parameters())
     layer.reset_states()
     layer.compile_parameters()
@@ -238,3 +217,60 @@ def test_all_snn_compiled_trajectories_match_dynamic_parameters(layer_class, sha
     decompiled = [layer(x.detach()) for x in inputs]
     for expected, actual in zip(baseline, decompiled):
         torch.testing.assert_close(actual, expected)
+
+
+@pytest.fixture(params=(*SNN_CLASSES, tt.rnn.RNN, tt.rnn.GRU, tt.rnn.LSTM))
+def recurrent_layer(request, device):
+    cls = request.param
+    layer = cls(2) if cls in SNN_CLASSES else cls(2, 2)
+    return layer.to(device)
+
+
+def test_inplace_readout_does_not_change_recurrence_or_gradients(recurrent_layer, device):
+    layer = recurrent_layer
+    sequence = torch.randn(3, 4, 2, device=device, requires_grad=True)
+
+    def trial(inplace):
+        layer.reset_states()
+        scores = []
+        for x in sequence:
+            out = layer(x)
+            previous = layer.save_states()
+            scores.append(out.neg_() if inplace else out.neg())
+            torch.testing.assert_close(layer.save_states(), previous)
+        trajectory = torch.stack(scores)
+        gradients = torch.autograd.grad(trajectory.sum(), (sequence, *layer.parameters()))
+        return trajectory, gradients
+
+    torch.testing.assert_close(trial(True), trial(False))
+
+
+def test_inference_prefix_can_be_detached_and_used_for_learning(recurrent_layer, device):
+    layer = recurrent_layer
+    x = torch.randn(3, 2, device=device, requires_grad=True)
+    with torch.inference_mode():
+        layer.compile_parameters()
+        layer(x)
+        saved = layer.save_states()
+    layer.detach_states()
+    layer.decompile_parameters()
+    torch.testing.assert_close(layer.save_states(), saved)
+    y = layer(x)
+    gradients = torch.autograd.grad(y.sum(), (x, *layer.parameters()))
+    assert all(torch.isfinite(g).all() for g in gradients)
+
+
+def test_selectively_resetting_a_stack_matches_independent_runs(recurrent_layer, device):
+    root = tt.Module()
+    root.blocks = nn.Sequential(recurrent_layer, tt.snn.EMA(2)).to(device)
+    x, y = torch.randn(2, 3, 2, device=device)
+    root.blocks(x)
+    root.reset_states(mask=torch.tensor([False, True, False]))
+    actual = root.blocks(y)
+    root.reset_states()
+    root.blocks(x)
+    continued = root.blocks(y)
+    root.reset_states()
+    fresh = root.blocks(y)
+    torch.testing.assert_close(actual[1], fresh[1])
+    torch.testing.assert_close(actual[[0, 2]], continued[[0, 2]])

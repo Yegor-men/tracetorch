@@ -4,28 +4,25 @@ traceTorch
 .. image:: _static/tracetorch_banner.png
    :alt: traceTorch banner
 
-.. note::
-
-   These pages describe traceTorch ``1.0.0.dev0``, the development version of
-   the upcoming 1.0 release. Install the repository checkout using
-   :doc:`installation/index` to follow these examples. The latest published
-   release is ``0.19.2``; its source and README are available at the
-   `v0.19.2 tag <https://github.com/Yegor-men/tracetorch/tree/v0.19.2>`_.
+These pages describe traceTorch |release|. For a reproducible experiment,
+use the :doc:`installation/index` instructions to match your checkout and documentation.
 
 A recurrent model uses earlier inputs to make sense of what it sees now.
 Spiking neural networks do this with neurons that integrate input, retain a
 decaying membrane state and produce firing events. GRUs and LSTMs keep their
 own forms of memory, using gates to control what remains from one step to the next.
 
-traceTorch provides these stateful layers for PyTorch. Each layer processes one
-timestep and keeps its own hidden states, so we can combine it with ordinary
-linear layers, convolutions and containers. Our code supplies the sequence,
-decides where memory should reset, and chooses which outputs contribute to loss.
+With ``tt.Module`` we can write our own recurrence in PyTorch. We declare
+each state, implement one timestep in ``forward`` and decide in the outer
+loop where sequences begin, which predictions contribute to loss and how far
+gradients travel. The same module can own states and contain other recurrent
+modules. One call can reset, detach or save the memory of a complete network.
 
-The library includes 32 leaky-integrator variants, SimpleRNN, GRU and LSTM layers,
-along with a base class for custom updates and independently shaped states.
-We can reset, detach, save or restore those states across a model without passing
-them through every module by hand.
+The built-in layers give us starting points. We can accumulate or smooth
+inputs with LI and EMA, add firing with LIF, or use a stateful
+wrapper around a PyTorch RNN, GRU or LSTM cell. The
+:doc:`tutorials/recurrent_cells` lesson builds a wrapper and then changes
+the update equation itself.
 
 Getting started
 ---------------
@@ -44,6 +41,11 @@ parameter constraint or the exact update for a particular layer.
 
 Citation
 --------
+
+traceTorch builds on `PyTorch (Paszke et al., 2019)
+<https://proceedings.neurips.cc/paper_files/paper/2019/hash/bdbca288fee7f92f2bfa9f7012727740-Abstract.html>`_.
+The tutorials link to the datasets, original algorithms and training methods
+used in each example. Cite the ones you use alongside the library.
 
 The repository includes `citation metadata
 <https://github.com/Yegor-men/tracetorch/blob/main/CITATION.cff>`_. GitHub's

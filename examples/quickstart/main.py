@@ -5,7 +5,7 @@ from torch import nn
 import tracetorch as tt
 
 
-class MemoryModel(tt.Model):
+class MemoryModel(tt.Module):
     def __init__(self):
         super().__init__()
         self.net = nn.Sequential(

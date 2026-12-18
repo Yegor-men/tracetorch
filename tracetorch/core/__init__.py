@@ -1,4 +1,3 @@
-from ._layer import Layer
-from ._model import Model
+from ._module import Module
 
-__all__ = ["Layer", "Model"]
+__all__ = ["Module"]

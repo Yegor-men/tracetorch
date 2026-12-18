@@ -21,6 +21,14 @@ def convert_decay(
     is_tensor = torch.is_tensor(value)
     m = torch if is_tensor else math
 
+    if is_tensor and not value.is_floating_point():
+        raise TypeError("Expected a floating-point tensor")
+    if from_type in ("halflife", "tau", "horizon"):
+        minimum = 1 if from_type == "horizon" else 0
+        valid = m.isfinite(value) & (value > minimum)
+        if not (valid.all() if is_tensor else valid):
+            raise ValueError(f"{from_type} must be finite and greater than {minimum}")
+
     if from_type == "decay":
         decay = value
     elif from_type == "halflife":

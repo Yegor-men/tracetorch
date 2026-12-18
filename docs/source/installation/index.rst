@@ -1,7 +1,7 @@
 Installation
 ============
 
-These pages describe the development version, ``1.0.0.dev0``. Install the
+These pages describe traceTorch |release|. Install the
 repository checkout to use the API and examples shown here:
 
 .. code-block:: bash
@@ -20,6 +20,22 @@ these in an isolated build environment when needed. The test extra adds pytest
 7 or newer. Practical examples declare their dataset, plotting, progress bar
 and notebook packages in their own requirements files, while
 ``docs/requirements.txt`` declares the documentation tools.
+
+Execution and compatibility
+---------------------------
+
+The core tests exercise eager PyTorch on CPU and, when available, CUDA.
+They check full and truncated backpropagation, online updates, batched resets,
+checkpoint continuation and parameter caching. CI runs CPU tests on Linux,
+Windows and macOS. CUDA checks run locally. Some tests cover float16 and
+bfloat16 initialization. Full mixed-precision training remains unverified.
+
+We have not verified MPS, distributed execution, ``torch.compile``, TorchScript,
+ONNX export or activation checkpointing. In particular, rerunning a stateful
+forward call during backward can advance the same memory twice. If you use
+recomputation, verify both outputs and gradients against an ordinary loop
+with the same initial states. traceTorch's ``compile_parameters()`` caches
+effective weights and leaves execution in eager mode.
 
 Getting the examples
 --------------------
@@ -74,30 +90,39 @@ The web :doc:`../tutorials/index` display these same notebooks with their saved
 figures and results. ``main.py`` is the complete automatic version, while
 ``tutorial.ipynb`` provides the explanation and room to experiment.
 
-Installing the published release
---------------------------------
+Each notebook records the Python, PyTorch and traceTorch versions and the
+seed used for its main run. The dataset examples also identify their data
+source and relevant loader versions. For Alice, compare the SHA-256 digest
+of the actual input bytes. The downloaded book can change independently of
+the library. Matching versions and seeds helps investigate differences, but
+does not guarantee identical numerical results across platforms.
 
-Version ``0.19.2`` is the latest published release and can be installed from PyPI:
+Installing a published release
+------------------------------
 
-.. code-block:: bash
-
-   pip install tracetorch==0.19.2
-
-Its source and README are available at the
-`v0.19.2 tag <https://github.com/Yegor-men/tracetorch/tree/v0.19.2>`_.
+Once a version is published, you can use the package alone by pinning that
+version in your environment. For example, after the 1.0.0 release use
+``pip install tracetorch==1.0.0``. The repository checkout also contains
+the complete programs and the notebooks.
 
 Working on the documentation
 ----------------------------
 
 The `hosted documentation <https://yegor-men.github.io/tracetorch/>`_ is the main
-reading version and updates automatically after a push to the main branch.
-If you're changing the documentation, you can also build it locally:
+development version and updates automatically after a push to the main branch.
+When reproducing an experiment, use the same Git revision for the library,
+programs and documentation. In a fresh clone, run ``git switch --detach REVISION``
+with the recorded tag or commit in place of ``REVISION`` before installation.
+CI also saves the HTML build for tagged revisions as a downloadable Actions
+artifact named with the commit hash. When the artifact expires, the tagged
+source still contains the notebook outputs and everything needed for a rebuild.
+
+To build the documentation from that checkout, run
 
 .. code-block:: bash
 
    pip install -r docs/requirements.txt
-   cd docs/
-   make html
+   python -m sphinx -W --keep-going -b html docs/source docs/build/html
 
 The build uses saved notebook outputs, so it doesn't run training or download
 datasets. The requirements include Pandoc for notebook rendering, and the

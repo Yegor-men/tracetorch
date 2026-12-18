@@ -13,13 +13,20 @@ jobs:
 
   publish:
     needs: verify
+    if: github.event.release.prerelease == false
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: '3.13'
-      - run: pip install build twine
-      - run: python -m build
-      - run: twine check dist/*
-      - run: twine upload dist/* --username __token__ --password ${{ secrets.PYPI_TOKEN }}
+      - uses: actions/download-artifact@v5
+        with:
+          name: distributions-${{ github.sha }}
+          path: dist
+      - run: python -m pip install twine
+      - run: python -m twine check --strict dist/*
+      - name: Publish the wheel and source archive tested by CI
+        env:
+          TWINE_USERNAME: __token__
+          TWINE_PASSWORD: ${{ secrets.PYPI_TOKEN }}
+        run: python -m twine upload --non-interactive dist/*

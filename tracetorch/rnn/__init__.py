@@ -1,7 +1,3 @@
-from ._rnnlayer import Layer
+from ._cells import RNN, GRU, LSTM
 
-from ._rnn import SimpleRNN
-from ._lstm import LSTM
-from ._gru import GRU
-
-__all__ = ["Layer", "SimpleRNN", "LSTM", "GRU"]
+__all__ = ["RNN", "GRU", "LSTM"]

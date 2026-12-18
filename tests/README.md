@@ -14,21 +14,36 @@ the latest compatible CPU PyTorch on Linux, and Python 3.14 on Windows and macOS
 
 A separate CI job builds the source archive and wheel, checks their package
 metadata, runs the tests against the installed wheel outside the checkout, runs
-the download-free quickstart, and verifies the tests shipped in the source
-archive. CUDA cases are skipped on these CPU runners. The publishing workflow
-runs the same checks for the release's commit and waits for success before
-uploading to PyPI. The documentation workflow builds and deploys the website
-separately; practical training runs and notebooks are verified during authoring.
+the download-free quickstart and recurrent cell experiments, and verifies the
+tests shipped in the source archive. CUDA cases are skipped on these CPU runners.
+Tagged builds check the installed version against the tag and citation file.
+The publishing workflow runs CI for the release commit and uploads the same
+verified distributions for a published, non-prerelease GitHub release.
 
-Tests are organized by permanent behavior, not by development milestones:
+The documentation job checks that each tutorial has saved figures, all code
+cells ran and no errors or stderr output were saved. It then builds the site
+with Sphinx warnings treated as errors.
+Tagged revisions get a downloadable HTML artifact. A separate
+workflow deploys the main branch to the website. Practical training runs and
+notebook execution remain explicit checks during authoring.
 
-- `core/test_layer.py`: parameter/state definitions, lazy allocation, reset/detach, device/dtype conversion of allocated states, learnability, compilation, and weight loading. These tests use the generic base layer, with a temporal continuation check for conversions.
-- `core/test_model.py`: recursive operations, containers/shared objects, model overrides, and independent hidden-state checkpoints. Empty and partial snapshots restore the branches that ran, preserve unspecified states, and validate tensors and conversions before changing live memory. Minimal test layers isolate the model machinery from neuron dynamics.
-- `test_snn.py`: all 32 public variants against an independent scalar oracle, including smooth firing; hand-calculated trajectories, threshold boundaries, delayed reset, separate signed event history, output-scale isolation, and independent parallel instances.
-- `test_rnn.py`: trajectories against mapped PyTorch RNN/LSTM cells and explicit scalar GRU equations, plus shape and instance-independence checks.
-- `test_autograd.py`: analytical temporal derivatives, detach/reset boundaries, numerical gradient checks for every SNN variant using smooth firing where applicable, separate threshold/reset and dual-trace gradient paths, prescribed spike surrogate gradients, and RNN input/weight gradient comparisons. Finite-gradient smoke checks are supplementary, not proofs of gradient correctness.
-- `test_integration.py`: CNN/layout composition, compilation equivalence, BPTT/online optimizer steps with changing batch sizes, and real weight/state/optimizer checkpoint resume.
-- `test_utils.py`: dimension movement, metric conversion, and initialization transforms.
+## What the tests establish
+
+- `core/test_layer.py` exercises local declarations on `tt.Module`. A learned start receives gradients from every instance. A fixed template stays independent of live memory. Custom transforms and compilation preserve the optimizer's raw parameter.
+- `core/test_model.py` builds a tree with nested, shared and unregistered modules. A plain PyTorch module deliberately fails if it receives a traceTorch operation. Checkpoint tests cover empty and partial snapshots and verify that a bad entry cannot leave a half-restored model.
+- `test_snn.py` walks through LI, EMA and LIF with independent scalar arithmetic. It checks threshold equality, reset timing, sampled spikes, rejection of broadcastable input mismatches and a custom EMA–LIF composition, and gradient paths through a feedback projection with and without detachment.
+- `test_rnn.py` steps a native PyTorch cell separately for each input position. Trajectories and gradients must match the batched wrappers, including when there are multiple leading dimensions.
+- `test_autograd.py` checks analytical derivatives across time, detach and reset boundaries, smooth numerical derivatives and the prescribed surrogate gradients.
+- `test_integration.py` combines ordinary and recurrent modules in working networks, including layout changes, state and optimizer checkpoints, and compiled evaluation.
+- `test_utils.py` checks dimension movement, decay conversions and initialization across parameter ranges and dtypes.
+
+Several tests look for silent changes to an experiment. A shared parameter
+must recover its original trainability after the last cache is removed. A
+downstream in-place operation must leave future predictions and gradients
+unchanged. Each of the six built-ins is checked after an inference prefix
+and after selectively restarting one stream in a batch. A 1,000-step impulse
+test compares both the trajectory and its input and decay gradients with
+the closed form. These checks require only small tensors.
 
 For focused runs:
 
@@ -39,8 +54,6 @@ python -m pytest tests/test_snn.py -k threshold
 ```
 
 Randomness is seeded and restored for each test. Numerical oracle and derivative checks use float64; workflow tests exercise CPU and CUDA explicitly when available. CUDA cases are skipped when unavailable. Tests need no datasets or network access and make no benchmark accuracy or speed claims.
-
-The scalar SNN oracle uses Python arithmetic and does not call production neuron or spike helpers. RNN/LSTM reference mappings account for traceTorch's hidden-first concatenation and LSTM gate ordering. PyTorch's GRUCell is not a direct oracle: traceTorch resets hidden values before the candidate projection and uses its own update convention.
 
 Hard spikes intentionally use a surrogate backward function, so their forward and backward are checked separately. Numerical differentiation of a hard step would not validate that prescribed backward behavior.
 

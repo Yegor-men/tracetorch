@@ -44,7 +44,7 @@ Its update is :math:`m_t = 0.5m_{t-1} + x_t`, so the outputs are 1.0 and 0.5.
 The second input is zero, but the stored membrane still contains part of the
 first input. The caller doesn't need to pass that membrane back into the layer.
 
-We decide what each call represents. In the MNIST tutorial it's a binary image
+We decide what each call represents. In the MNIST tutorial it's a sparse grayscale image
 frame; in SHD it's a bin of auditory events; in the language model it's a byte. The library
 doesn't assign a physical duration to a call, because the same state update can
 be useful at different sampling rates and for sequences without a physical clock.
@@ -58,7 +58,7 @@ The model coordinates memory
 ----------------------------
 
 A larger network can contain several stateful layers, including ones nested
-inside ordinary PyTorch containers. When the network inherits from ``tt.Model``,
+inside ordinary PyTorch containers. When the network inherits from ``tt.Module``,
 we can manage their states together: ``reset_states()`` begins an independent
 sequence, ``detach_states()`` preserves memory while limiting gradient history,
 and ``save_states()`` lets us resume an unfinished sequence later.

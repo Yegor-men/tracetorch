@@ -1,32 +1,14 @@
-RNN
-===
+Recurrent cells
+===============
 
-The layers in ``tt.rnn`` keep their hidden states inside the module and process
-one timestep per call. Their projections and gates follow the equations below,
-while the surrounding model supplies the sequence boundaries and training loss.
+The modules in ``tt.rnn`` wrap one PyTorch cell each, available as ``layer.cell``.
+They accept ``[..., in_features]`` and return ``[..., out_features]``.
+Every leading position has its own memory. In particular, passing a time
+dimension here would treat timesteps as independent instances.
+Call the module once per step, as in :doc:`../../tutorials/recurrent_cells`.
 
-Base Layer
-----------
-
-.. autoclass:: tracetorch.rnn.Layer
-   :members:
-   :member-order: bysource
-   :show-inheritance:
-
-Layers
-------
-
-.. autoclass:: tracetorch.rnn.SimpleRNN
-   :members:
-   :member-order: bysource
-   :show-inheritance:
-
-.. autoclass:: tracetorch.rnn.LSTM
-   :members:
-   :member-order: bysource
-   :show-inheritance:
+.. autoclass:: tracetorch.rnn.RNN
 
 .. autoclass:: tracetorch.rnn.GRU
-   :members:
-   :member-order: bysource
-   :show-inheritance:
+
+.. autoclass:: tracetorch.rnn.LSTM

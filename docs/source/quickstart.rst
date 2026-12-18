@@ -42,7 +42,7 @@ remaining timesteps are zeros. ``targets`` keeps a copy of those first values,
 which we'll compare with the model's final predictions.
 
 Each forward call receives one timestep. ``LI`` keeps its membrane between calls,
-and inheriting from ``tt.Model`` lets us reset that memory across the model.
+and inheriting from ``tt.Module`` lets us reset that memory across the model.
 We reset before each repetition because it begins a new sequence; otherwise the
 model would also see memory left over from the previous training update.
 

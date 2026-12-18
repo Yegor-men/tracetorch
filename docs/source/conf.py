@@ -6,10 +6,13 @@
 # -- Project information -----------------------------------------------------
 # https://www.sphinx-doc.org/en/master/usage/configuration.html#project-information
 
+from pathlib import Path
+from runpy import run_path
+
 project = 'traceTorch'
 copyright = '2026, Yegor Menovchshikov'
 author = 'Yegor Menovchshikov'
-release = '1.0.0.dev0'
+release = run_path(str(Path(__file__).resolve().parents[2] / 'tracetorch' / '_version.py'))['__version__']
 
 # -- General configuration ---------------------------------------------------
 # https://www.sphinx-doc.org/en/master/usage/configuration.html#general-configuration
@@ -37,8 +40,19 @@ def configure_linked_notebooks(app):
     app.config.nbsphinx_custom_formats['.nblink'] = ('nbformat.reads', {'as_version': 4})
 
 
+def module_signature(app, what, name, obj, options, signature, return_annotation):
+    # Mocking torch makes autodoc pick the mock's generic __new__. Inspect
+    # the real constructor so the hosted API shows the same arguments as Python.
+    if what == 'class' and name.startswith('tracetorch.') and signature and '*args' in signature:
+        from sphinx.util import inspect
+
+        constructor = inspect.signature(obj.__init__, bound_method=True)
+        return inspect.stringify_signature(constructor, show_return_annotation=False), None
+
+
 def setup(app):
     app.connect('builder-inited', configure_linked_notebooks)
+    app.connect('autodoc-process-signature', module_signature)
     app.connect('html-page-context', hide_notebook_link_source)
 
 

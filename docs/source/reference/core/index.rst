@@ -1,22 +1,12 @@
-Core
-====
+Stateful modules
+================
 
-The core classes coordinate the pieces used throughout the library. ``Layer``
-declares the states and transformed parameters for one update, while ``Model``
-finds those layers inside a network so we can manage their memory together.
+Subclass ``tt.Module`` to define a cell, a block or the root of a network.
+The :doc:`../../tutorials/recurrent_cells` lesson builds all three. Local
+state initialization happens inside each forward call. Operations at sequence
+boundaries follow the registered PyTorch hierarchy.
 
-Model
------
-
-.. autoclass:: tracetorch.core.Model
-   :members:
-   :member-order: bysource
-   :show-inheritance:
-
-Layer
------
-
-.. autoclass:: tracetorch.core.Layer
+.. autoclass:: tracetorch.core.Module
    :members:
    :member-order: bysource
    :show-inheritance:

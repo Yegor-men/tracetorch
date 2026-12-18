@@ -1,14 +1,5 @@
-from .core import Layer
-from .core import Model
+from ._version import __version__
+from .core import Module
+from . import core, rnn, snn, transforms, utils
 
-from . import core, rnn, snn, inverse_fn, utils
-
-__all__ = [
-    "Layer",
-    "Model",
-    "core",
-    "rnn",
-    "snn",
-    "inverse_fn",
-    "utils",
-]
+__all__ = ["__version__", "Module", "core", "rnn", "snn", "transforms", "utils"]

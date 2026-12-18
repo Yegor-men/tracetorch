@@ -4,7 +4,7 @@ traceTorch is a small PyTorch library for stateful recurrent layers. Preserve it
 
 ## Library contracts
 
-- `tt.Layer()` defines independently shaped states and tensor parameters. `tt.snn.Layer(num_features)` adds scalar/per-neuron initialization and owns the positive feature count.
+- `tt.Module` defines independently shaped states and tensor parameters. It can own other modules. Use registered PyTorch traversal and apply lifecycle operations only to `tt.Module` instances, including the root. Built-in neurons accept shared scalar or per-feature values.
 - Built-in layers use the final dimension for features. Keep image layout changes explicit.
 - Hidden states are plain tensor attributes, separate from weight checkpoints. Reset for independent sequences; detach to bound history while preserving numerical memory.
 - Save only initialized states and load only supplied state paths, including empty snapshots. Strict loading rejects unknown paths. Preserve unspecified live states and finish validation and copying before replacing any state. Standard PyTorch device/dtype conversions also apply to initialized states in registered layers.

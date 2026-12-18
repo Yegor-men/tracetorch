@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "tracetorch"
-version = "1.0.0.dev0"
+dynamic = ["version"]
 authors = [{ name = "Yegor Menovchshikov", email = "yegor.mn@gmail.com" }]
 description = "Stateful recurrent layers for PyTorch."
 readme = "README.md"
@@ -30,6 +30,9 @@ Homepage = "https://github.com/Yegor-men/tracetorch"
 Repository = "https://github.com/Yegor-men/tracetorch"
 Issues = "https://github.com/Yegor-men/tracetorch/issues"
 Documentation = "https://yegor-men.github.io/tracetorch/"
+
+[tool.setuptools.dynamic]
+version = {attr = "tracetorch._version.__version__"}
 
 [tool.setuptools.packages.find]
 where = ["."]

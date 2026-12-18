@@ -11,6 +11,8 @@ from pathlib import Path
 import torch
 from torch import nn
 from torch.nn import functional as F
+from torch.utils.data import DataLoader, Subset
+from torchvision import datasets, transforms
 from tqdm import tqdm
 
 import tracetorch as tt
@@ -18,11 +20,8 @@ import tracetorch as tt
 EXAMPLE_ROOT = Path(__file__).resolve().parent
 DATA_ROOT = EXAMPLE_ROOT.parent / "data"
 
-from torch.utils.data import DataLoader, Subset
-from torchvision import datasets, transforms
 
-
-class PixelMemoryClassifier(tt.Model):
+class PixelMemoryClassifier(tt.Module):
     def __init__(self, beta=0.99):
         super().__init__()
         self.memory = tt.snn.LI(1, beta=beta, beta_rank=0)
@@ -197,6 +196,9 @@ def main():
     scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, args.epochs)
     preview_images, preview_labels = next(iter(validation))
     preview_images, preview_labels = preview_images[:6], preview_labels[:6]
+    run = {key: str(value) if isinstance(value, Path) else value for key, value in vars(args).items()
+           if key not in ("checkpoint", "data_root", "corpus", "device", "threads")}
+    run.update(torch=str(torch.__version__), tracetorch=tt.__version__)
     history, best_loss = [], float("inf")
     args.checkpoint.parent.mkdir(parents=True, exist_ok=True)
     for epoch in range(1, args.epochs + 1):
@@ -215,7 +217,7 @@ def main():
         show_predictions(candidate, preview_images, preview_labels, args.device, order)
         if selected_loss < best_loss:
             best_loss = selected_loss
-            torch.save({"weights": deepcopy(candidate.state_dict()),
+            torch.save({"run": run, "weights": deepcopy(candidate.state_dict()),
                         "training_weights": deepcopy(model.state_dict()),
                         "optimizer": optimizer.state_dict(), "weight_source": weight_source, "ema_decay": args.ema_decay,
                         "epoch": epoch, "order": order, "history": history}, args.checkpoint)
